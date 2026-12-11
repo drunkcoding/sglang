@@ -68,13 +68,46 @@ def pack_list_of_buffers(buffers: List[bytes]) -> bytes:
     return header + b"".join(buffers)
 
 
-def unpack_list_of_buffers(buf: bytes) -> List[bytes]:
+DEFAULT_MAX_UNPACK_TOTAL_BYTES = 4 * 1024 * 1024
+DEFAULT_MAX_UNPACK_LISTS = 256
+DEFAULT_MAX_UNPACK_ELEMENTS_PER_LIST = 262144
+
+
+def unpack_list_of_buffers(
+    buf: bytes,
+    *,
+    max_total_bytes: int = DEFAULT_MAX_UNPACK_TOTAL_BYTES,
+    max_lists: int = DEFAULT_MAX_UNPACK_LISTS,
+) -> List[bytes]:
     if buf == b"":
         return []
+    buf_len = len(buf)
+    if buf_len > max_total_bytes:
+        raise ValueError(
+            f"unpack_list_of_buffers payload ({buf_len} B) exceeds max_total_bytes ({max_total_bytes} B)"
+        )
+    if buf_len < 4:
+        raise ValueError(
+            f"unpack_list_of_buffers requires >= 4 header bytes, got {buf_len}"
+        )
     (n,) = struct.unpack("<I", buf[:4])
-    lens = struct.unpack(f"<{n}I", buf[4 : 4 + 4 * n])
+    if n > max_lists:
+        raise ValueError(
+            f"unpack_list_of_buffers list count {n} exceeds max_lists ({max_lists})"
+        )
+    header_bytes = 4 + 4 * n
+    if header_bytes > buf_len:
+        raise ValueError(
+            f"unpack_list_of_buffers truncated length table: need {header_bytes} B, got {buf_len} B"
+        )
+    lens = struct.unpack(f"<{n}I", buf[4:header_bytes])
+    expected_total = header_bytes + sum(lens)
+    if expected_total != buf_len:
+        raise ValueError(
+            f"unpack_list_of_buffers byte count mismatch: expected {expected_total} B, got {buf_len} B"
+        )
     out = []
-    offset = 4 + 4 * n
+    offset = header_bytes
     for length in lens:
         out.append(buf[offset : offset + length])
         offset += length
@@ -85,12 +118,30 @@ def pack_int_lists(lists, fmt: str) -> bytes:
     return pack_list_of_buffers([struct.pack(f"<{len(a)}{fmt}", *a) for a in lists])
 
 
-def unpack_int_lists(buf: bytes, fmt: str) -> List[List[int]]:
+def unpack_int_lists(
+    buf: bytes,
+    fmt: str,
+    *,
+    max_total_bytes: int = DEFAULT_MAX_UNPACK_TOTAL_BYTES,
+    max_lists: int = DEFAULT_MAX_UNPACK_LISTS,
+    max_elements_per_list: int = DEFAULT_MAX_UNPACK_ELEMENTS_PER_LIST,
+) -> List[List[int]]:
     width = struct.calcsize(fmt)
-    return [
-        list(struct.unpack(f"<{len(b) // width}{fmt}", b))
-        for b in unpack_list_of_buffers(buf)
-    ]
+    out: List[List[int]] = []
+    for b in unpack_list_of_buffers(
+        buf, max_total_bytes=max_total_bytes, max_lists=max_lists
+    ):
+        if len(b) % width != 0:
+            raise ValueError(
+                f"unpack_int_lists buffer size {len(b)} is not aligned to fmt={fmt!r} width={width}"
+            )
+        elem_count = len(b) // width
+        if elem_count > max_elements_per_list:
+            raise ValueError(
+                f"unpack_int_lists element count {elem_count} exceeds max_elements_per_list ({max_elements_per_list})"
+            )
+        out.append(list(struct.unpack(f"<{elem_count}{fmt}", b)))
+    return out
 
 
 class FastQueue:

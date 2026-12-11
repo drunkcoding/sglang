@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>host198 CED Wave-Sizing & Swap-Tax Calculator (8x RTX PRO 5000 SM120)</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#f7f8fa, #111318);
+      --card: light-dark(#ffffff, #1b1e26);
+      --muted: light-dark(#5f6368, #9aa0a6);
+      --ink: light-dark(#111318, #e8eaed);
+      --accent: light-dark(#2575fc, #8ab4f8);
+      --emerald: light-dark(#1e8e3e, #5bb974);
+      --border: light-dark(#dadce0, #30343f);
+    }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; padding: 24px; background: var(--bg); color: var(--ink); max-width: 960px; margin-inline: auto; }
+    h1 { font-size: 20px; margin: 0 0 6px; }
+    .sub { font-size: 13px; color: var(--muted); margin-bottom: 18px; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .kpi-label { font-size: 12px; color: var(--muted); }
+    .kpi-val { font-size: 22px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .stage { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; }
+    .ctrl label { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    .toggle-row { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; font-size: 13px; padding-top: 4px; }
+    svg { width: 100%; height: auto; display: block; }
+  </style>
+</head>
+<body>
+  <h1>host198 CED Wave-Sizing & Swap-Tax Calculator</h1>
+  <div class="sub">Dual EPYC 9965 + 8× RTX PRO 5000 72GB SM120 · DeepSeek-V4.1-Flash (V41_FP4 890 B/tok · Zero-D2H VMM Swap)</div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="kpi-label">Recommended Switch Watermark</div><div class="kpi-val" id="k-switch">1,024 seqs</div></div>
+    <div class="kpi"><div class="kpi-label">Optimal Straggler B_low</div><div class="kpi-val" id="k-blow">65 seqs</div></div>
+    <div class="kpi"><div class="kpi-label">Host DRAM Prompt Cap</div><div class="kpi-val" id="k-cap">40,215 seqs</div></div>
+    <div class="kpi"><div class="kpi-label">CED Output tok/s (Speedup)</div><div class="kpi-val" id="k-tps">3,331 tok/s (1.60×)</div></div>
+  </div>
+
+  <div class="stage">
+    <svg id="curve-svg" viewBox="0 0 720 230" xmlns="http://www.w3.org/2000/svg"></svg>
+  </div>
+
+  <div class="controls">
+    <div class="ctrl">
+      <label><span>Prompt Length (tokens)</span><strong id="v-plen">4,096</strong></label>
+      <input id="s-plen" type="range" min="512" max="32768" step="256" value="4096">
+    </div>
+    <div class="ctrl">
+      <label><span>Base Output Length (tokens)</span><strong id="v-olen">512</strong></label>
+      <input id="s-olen" type="range" min="64" max="4096" step="64" value="512">
+    </div>
+    <div class="ctrl">
+      <label><span>Straggler Fraction (3× output)</span><strong id="v-strag">8%</strong></label>
+      <input id="s-strag" type="range" min="0" max="30" step="1" value="8">
+    </div>
+    <div class="ctrl">
+      <label><span>Pinned Host DRAM Pool (GiB)</span><strong id="v-dram">128 GiB</strong></label>
+      <input id="s-dram" type="range" min="32" max="512" step="16" value="128">
+    </div>
+    <div class="toggle-row">
+      <input id="c-numa" type="checkbox" checked>
+      <label for="c-numa">Socket-Local NUMA Pinning Enabled (52.0 GB/s PCIe Gen5 local vs 31.5 GB/s cross-socket xGMI)</label>
+    </div>
+  </div>
+
+  <script>
+    function computeNPrefix(plen) {
+      if (plen < 128) return 0;
+      return Math.floor((plen - 128) / 256) * 256;
+    }
+    function evalAtWaveN(nSeq, plen, olen, stragFrac, numaLocal) {
+      const nPref = computeNPrefix(plen);
+      const wRep = plen - nPref;
+      const bw = numaLocal ? 52.0 : 31.5;
+      const swapS = (19.5 / bw) + 0.045;
+      const meanOut = olen * ((1 - stragFrac) + stragFrac * 3.0);
+      const steadyTps = 4020.4 * 1.095 * (numaLocal ? 1.0 : 0.94);
+      const waveEff = stragFrac > 0 ? 1.115 : 1.02;
+      const prefillS = (nSeq * nPref) / (36800.0 * 2.08);
+      const replayS = (nSeq * wRep) / 36800.0;
+      const decodeS = (nSeq * meanOut) / (steadyTps * waveEff);
+      const totalS = prefillS + swapS + replayS + decodeS;
+      return { tps: (nSeq * meanOut) / totalS, taxPct: (swapS / totalS) * 100.0, swapS };
+    }
+    function render() {
+      const plen = +document.getElementById('s-plen').value;
+      const olen = +document.getElementById('s-olen').value;
+      const stragPct = +document.getElementById('s-strag').value;
+      const dramGib = +document.getElementById('s-dram').value;
+      const numaLocal = document.getElementById('c-numa').checked;
+      const stragFrac = stragPct / 100.0;
+
+      document.getElementById('v-plen').textContent = plen.toLocaleString();
+      document.getElementById('v-olen').textContent = olen.toLocaleString();
+      document.getElementById('v-strag').textContent = stragPct + '%';
+      document.getElementById('v-dram').textContent = dramGib + ' GiB';
+
+      const nPref = computeNPrefix(plen);
+      const hostBytes = dramGib * Math.pow(1024, 3);
+      const cap = nPref > 0 ? Math.floor(hostBytes / (nPref * 890)) : 100000;
+      const bw = numaLocal ? 52.0 : 31.5;
+      const swapS = (19.5 / bw) + 0.045;
+      const meanOut = olen * ((1 - stragFrac) + stragFrac * 3.0);
+      const steadyTps = 4020.4 * 1.095 * (numaLocal ? 1.0 : 0.94);
+      const minTarget = Math.max(1, Math.ceil(swapS / (0.02 * (meanOut / steadyTps))));
+      const recSwitch = Math.max(64, Math.min(cap, Math.max(512, minTarget)));
+      const bLow = stragFrac <= 0.005 ? 32 : Math.min(256, Math.max(32, Math.round(512 * Math.sqrt(stragFrac) * 0.45)));
+
+      const opt = evalAtWaveN(recSwitch, plen, olen, stragFrac, numaLocal);
+      const basePen = Math.max(0.72, 1.0 - 0.35 * stragFrac * 2.0);
+      const baseTps = (recSwitch * meanOut) / (((recSwitch * plen) / 34500.0) + ((recSwitch * meanOut) / (4020.4 * basePen)));
+      const speedup = opt.tps / baseTps;
+
+      document.getElementById('k-switch').textContent = recSwitch.toLocaleString() + ' seqs (' + opt.taxPct.toFixed(2) + '% tax)';
+      document.getElementById('k-blow').textContent = bLow + ' seqs';
+      document.getElementById('k-cap').textContent = cap.toLocaleString() + ' seqs';
+      document.getElementById('k-tps').textContent = Math.round(opt.tps).toLocaleString() + ' tok/s (' + speedup.toFixed(2) + '×)';
+
+      const xs = [];
+      const maxX = Math.min(Math.max(2048, recSwitch * 2), Math.max(512, cap));
+      for (let i = 0; i <= 32; i++) xs.push(Math.max(32, Math.round((maxX * i) / 32)));
+      const pts = xs.map(n => ({ n, ...evalAtWaveN(n, plen, olen, stragFrac, numaLocal) }));
+      const maxTps = Math.max(baseTps * 1.15, ...pts.map(p => p.tps));
+      const xMap = n => 64 + ((n - xs[0]) / Math.max(1, maxX - xs[0])) * 610;
+      const yMap = t => 190 - (t / maxTps) * 155;
+
+      const dCed = pts.map((p, i) => (i === 0 ? 'M' : 'L') + xMap(p.n).toFixed(1) + ',' + yMap(p.tps).toFixed(1)).join(' ');
+      const yBase = yMap(baseTps).toFixed(1);
+      const xRec = xMap(Math.min(maxX, recSwitch)).toFixed(1);
+      const yRec = yMap(opt.tps).toFixed(1);
+
+      document.getElementById('curve-svg').innerHTML = `
+        <line x1="64" y1="190" x2="674" y2="190" stroke="currentColor" stroke-opacity="0.35"/>
+        <line x1="64" y1="30" x2="64" y2="190" stroke="currentColor" stroke-opacity="0.35"/>
+        <line x1="64" y1="${yBase}" x2="674" y2="${yBase}" stroke="#9aa0a6" stroke-dasharray="5 5" stroke-width="1.5"/>
+        <path d="${dCed}" fill="none" stroke="#2575fc" stroke-width="2.5"/>
+        <circle cx="${xRec}" cy="${yRec}" r="5" fill="#1e8e3e"/>
+        <text x="70" y="20" font-size="12" fill="currentColor">CED Output tok/s vs Wave Accumulation Size N_seq (Dashed = Baseline V4 ${Math.round(baseTps).toLocaleString()} tok/s)</text>
+        <text x="${Math.min(600, +xRec + 8)}" y="${Math.max(44, +yRec - 8)}" font-size="12" fill="#1e8e3e">Recommended N=${recSwitch.toLocaleString()}</text>
+        <text x="64" y="212" font-size="12" fill="currentColor" fill-opacity="0.65">${xs[0]} seqs</text>
+        <text x="630" y="212" font-size="12" fill="currentColor" fill-opacity="0.65">${maxX.toLocaleString()} seqs</text>
+      `;
+    }
+    ['s-plen', 's-olen', 's-strag', 's-dram', 'c-numa'].forEach(id => document.getElementById(id).addEventListener('input', render));
+    render();
+  </script>
+</body>
+</html>

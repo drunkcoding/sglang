@@ -135,25 +135,47 @@ class TransferInfo:
 
     @classmethod
     def from_zmq(cls, msg: List[bytes]):
+        # TransferInfo's frame layout is unchanged between v0.5.22 and v1.0.0,
+        # so the CED bounds checks apply with their original indices.
+        if len(msg) < 8:
+            raise ValueError(
+                f"TransferInfo.from_zmq expects >= 8 frames, got {len(msg)}"
+            )
+        dst_port = int(msg[2].decode("ascii"))
+        if not (1 <= dst_port <= 65535):
+            raise ValueError(f"TransferInfo invalid dst_port: {dst_port}")
+        required_dst_info_num = int(msg[7].decode("ascii"))
+        if not (1 <= required_dst_info_num <= 1024):
+            raise ValueError(
+                f"TransferInfo invalid required_dst_info_num: {required_dst_info_num}"
+            )
         if msg[4] == b"" and msg[5] == b"":
             is_dummy = True
             dst_kv_indices = np.array([], dtype=np.int32)
             dst_aux_index = None
             dst_state_indices = []
         else:
+            if len(msg[4]) % 4 != 0:
+                raise ValueError(
+                    f"TransferInfo dst_kv_indices length {len(msg[4])} is not int32-aligned"
+                )
             dst_kv_indices = np.frombuffer(msg[4], dtype=np.int32)
             dst_aux_index = int(msg[5].decode("ascii"))
             dst_state_indices = unpack_int_lists(msg[6], "i")
             is_dummy = False
+        if len(msg) > 9 and msg[9] != b"" and len(msg[9]) % 4 != 0:
+            raise ValueError(
+                f"TransferInfo dst_device_kv_indices length {len(msg[9])} is not int32-aligned"
+            )
         return cls(
             room=int(msg[0].decode("ascii")),
             endpoint=msg[1].decode("ascii"),
-            dst_port=int(msg[2].decode("ascii")),
+            dst_port=dst_port,
             mooncake_session_id=msg[3].decode("ascii"),
             dst_kv_indices=dst_kv_indices,
             dst_aux_index=dst_aux_index,
             dst_state_indices=dst_state_indices,
-            required_dst_info_num=int(msg[7].decode("ascii")),
+            required_dst_info_num=required_dst_info_num,
             is_dummy=is_dummy,
             decode_prefix_len=(
                 int(msg[8].decode("ascii")) if len(msg) > 8 and msg[8] != b"" else None
@@ -197,10 +219,56 @@ class KVArgsRegisterInfo:
 
     @classmethod
     def from_zmq(cls, msg: List[bytes]):
+        # v1.0.0 inserted dst_aux_item_lens at frame 6, so every frame after it
+        # sits one slot later than in the v0.5.22 layout the CED bounds checks
+        # were written against. Each index below is remapped accordingly.
+        if len(msg) < 22:
+            raise ValueError(
+                f"KVArgsRegisterInfo.from_zmq expects >= 22 frames, got {len(msg)}"
+            )
+        dst_port = int(msg[2].decode("ascii"))
+        if not (1 <= dst_port <= 65535):
+            raise ValueError(f"KVArgsRegisterInfo invalid dst_port: {dst_port}")
+        if len(msg[4]) % 8 != 0 or len(msg[5]) % 8 != 0:
+            raise ValueError(
+                "KVArgsRegisterInfo pointer tables must be uint64-aligned (8-byte multiples)"
+            )
+        if len(msg[6]) % 8 != 0:
+            raise ValueError(
+                "KVArgsRegisterInfo dst_aux_item_lens must be uint64-aligned"
+            )
+        # dst_kv_layer_ids: v0.5.22 frame 12 -> v1 frame 13
+        if len(msg) > 13 and msg[13] != b"" and len(msg[13]) % 4 != 0:
+            raise ValueError(
+                "KVArgsRegisterInfo dst_kv_layer_ids must be uint32-aligned"
+            )
+        # dst_kv_item_lens: v0.5.22 frame 19 -> v1 frame 20
+        if len(msg) > 20 and msg[20] != b"" and len(msg[20]) % 8 != 0:
+            raise ValueError(
+                "KVArgsRegisterInfo dst_kv_item_lens must be uint64-aligned"
+            )
+        # tp topology: v0.5.22 frames 7/8 -> v1 frames 8/9
+        dst_tp_rank = int(msg[8].decode("ascii"))
+        dst_attn_tp_size = int(msg[9].decode("ascii"))
+        if not (1 <= dst_attn_tp_size <= 1024) or dst_tp_rank < 0:
+            raise ValueError(
+                f"KVArgsRegisterInfo invalid tp topology: rank={dst_tp_rank}, attn_tp={dst_attn_tp_size}"
+            )
+        # DCP topology: v0.5.22 frames 16/17 -> v1 frames 17/18
+        dst_dcp_size = (
+            int(msg[17].decode("ascii")) if len(msg) > 17 and msg[17] != b"" else 1
+        )
+        dst_dcp_rank = (
+            int(msg[18].decode("ascii")) if len(msg) > 18 and msg[18] != b"" else 0
+        )
+        if not (1 <= dst_dcp_size <= 64) or not (0 <= dst_dcp_rank < dst_dcp_size):
+            raise ValueError(
+                f"KVArgsRegisterInfo invalid DCP topology: rank={dst_dcp_rank}, size={dst_dcp_size}"
+            )
         return cls(
             room=str(msg[0].decode("ascii")),
             endpoint=msg[1].decode("ascii"),
-            dst_port=int(msg[2].decode("ascii")),
+            dst_port=dst_port,
             mooncake_session_id=msg[3].decode("ascii"),
             dst_kv_ptrs=list(struct.unpack(f"{len(msg[4]) // 8}Q", msg[4])),
             dst_aux_ptrs=list(struct.unpack(f"{len(msg[5]) // 8}Q", msg[5])),
@@ -208,8 +276,8 @@ class KVArgsRegisterInfo:
                 list(struct.unpack(f"{len(msg[6]) // 8}Q", msg[6])) if msg[6] else None
             ),
             dst_state_data_ptrs=unpack_int_lists(msg[7], "Q"),
-            dst_tp_rank=int(msg[8].decode("ascii")),
-            dst_attn_tp_size=int(msg[9].decode("ascii")),
+            dst_tp_rank=dst_tp_rank,
+            dst_attn_tp_size=dst_attn_tp_size,
             dst_kv_item_len=int(msg[10].decode("ascii")),
             dst_state_item_lens=(
                 unpack_int_lists(msg[11], "I") if len(msg) > 11 else []
@@ -967,7 +1035,38 @@ class MooncakeKVManager(StagingManagerMixin, CommonKVManager):
         self.check_peer_aux_buffer_count(
             mooncake_session_id, len(decode_kv_args.dst_aux_ptrs)
         )
+        max_peers = max(1, envs.SGLANG_MOONCAKE_MAX_REGISTERED_PEERS.get())
         with self.session_lock:
+            if (
+                mooncake_session_id not in self.decode_kv_args_table
+                and len(self.decode_kv_args_table) >= max_peers
+            ):
+                active_sessions = {
+                    sess_id
+                    for room_infos in self.transfer_infos.values()
+                    for sess_id in room_infos.keys()
+                }
+                evict_id = next(
+                    (
+                        cand_id
+                        for cand_id in self.decode_kv_args_table.keys()
+                        if cand_id not in active_sessions
+                    ),
+                    None,
+                )
+                if evict_id is None:
+                    logger.warning(
+                        "CVE-2026-112269 peer table cap (%d) reached with all peers active; "
+                        "rejecting registration for session %s",
+                        max_peers,
+                        mooncake_session_id,
+                    )
+                    return f"decode_kv_args_table full at {max_peers} active peers"
+                self.decode_kv_args_table.pop(evict_id, None)
+                self.failed_sessions.discard(evict_id)
+                self.session_failures.pop(evict_id, None)
+                self.state_layout_rejections.pop(evict_id, None)
+                self.state_strides_validated.discard(evict_id)
             self._unblacklist_session(mooncake_session_id)
             self.state_layout_rejections.pop(mooncake_session_id, None)
             self.state_strides_validated.discard(mooncake_session_id)
@@ -975,6 +1074,8 @@ class MooncakeKVManager(StagingManagerMixin, CommonKVManager):
                 self.state_layout_rejections[mooncake_session_id] = mismatch
             elif fully_checked:
                 self.state_strides_validated.add(mooncake_session_id)
+            # Re-insert at the tail so insertion order tracks LRU.
+            self.decode_kv_args_table.pop(mooncake_session_id, None)
             self.decode_kv_args_table[mooncake_session_id] = decode_kv_args
         return mismatch
 
@@ -3356,77 +3457,118 @@ class MooncakeKVManager(StagingManagerMixin, CommonKVManager):
                 waiting_req_bytes = recv()
                 if waiting_req_bytes is None:
                     continue
-                room = waiting_req_bytes[0].decode("ascii")
-                # Staging: decode reports consumption watermark back to prefill
-                if room == "WATERMARK":
-                    handle_watermark_msg(self._staging_ctx, waiting_req_bytes)
-                    continue
-                # Staging: decode replies with allocated staging offset
-                if room == "STAGING_RSP":
-                    handle_staging_rsp(waiting_req_bytes, self.transfer_infos)
-                    continue
-                if self._handle_abort_notification(waiting_req_bytes):
-                    continue
-                mooncake_session_id = waiting_req_bytes[3].decode("ascii")
-                if room == "None":
-                    decode_kv_args = KVArgsRegisterInfo.from_zmq(waiting_req_bytes)
-                    decode_kv_args.requires_dcp_relayout = self.requires_dcp_relayout(
-                        decode_kv_args.dst_dcp_size,
-                        decode_kv_args.dst_dcp_rank,
-                    )
-                    if decode_kv_args.requires_dcp_relayout:
-                        num_entries = len(self.kv_args.kv_item_lens)
-                        num_draft = self.kv_args.num_draft_entries
-                        dst_item_lens: List[Optional[int]] = [
-                            decode_kv_args.dst_kv_item_len
-                        ] * (num_entries - num_draft) + [None] * num_draft
-                        decode_kv_args.dcp_token_item_lens = self.prepare_dcp_token_item_lens(
-                            dst_item_lens,
+                try:
+                    room = waiting_req_bytes[0].decode("ascii")
+                    # Staging: decode reports consumption watermark back to prefill
+                    if room == "WATERMARK":
+                        handle_watermark_msg(self._staging_ctx, waiting_req_bytes)
+                        continue
+                    # Staging: decode replies with allocated staging offset
+                    if room == "STAGING_RSP":
+                        handle_staging_rsp(waiting_req_bytes, self.transfer_infos)
+                        continue
+                    if self._handle_abort_notification(waiting_req_bytes):
+                        continue
+                    if len(waiting_req_bytes) < 4:
+                        raise ValueError(
+                            f"Mooncake bootstrap message too short: {len(waiting_req_bytes)} frames"
+                        )
+                    mooncake_session_id = waiting_req_bytes[3].decode("ascii")
+                    if room == "None":
+                        decode_kv_args = KVArgsRegisterInfo.from_zmq(waiting_req_bytes)
+                        decode_kv_args.requires_dcp_relayout = self.requires_dcp_relayout(
                             decode_kv_args.dst_dcp_size,
-                            draft_rows_collapsed=decode_kv_args.dst_draft_rows_dcp_collapsed,
+                            decode_kv_args.dst_dcp_rank,
                         )
-                        self._init_dcp_pack_buffers_once(
-                            decode_kv_args.dst_dcp_size, include_draft=True
+                        if decode_kv_args.requires_dcp_relayout:
+                            num_entries = len(self.kv_args.kv_item_lens)
+                            num_draft = self.kv_args.num_draft_entries
+                            dst_item_lens: List[Optional[int]] = [
+                                decode_kv_args.dst_kv_item_len
+                            ] * (num_entries - num_draft) + [None] * num_draft
+                            decode_kv_args.dcp_token_item_lens = self.prepare_dcp_token_item_lens(
+                                dst_item_lens,
+                                decode_kv_args.dst_dcp_size,
+                                draft_rows_collapsed=decode_kv_args.dst_draft_rows_dcp_collapsed,
+                            )
+                            self._init_dcp_pack_buffers_once(
+                                decode_kv_args.dst_dcp_size, include_draft=True
+                            )
+                        layout_mismatch = self._publish_peer_registration(
+                            mooncake_session_id, decode_kv_args
                         )
-                    layout_mismatch = self._publish_peer_registration(
-                        mooncake_session_id, decode_kv_args
-                    )
-                    if layout_mismatch is not None:
-                        logger.error(
-                            "Rejecting transfers to decode session %s: %s",
-                            mooncake_session_id,
-                            layout_mismatch,
-                        )
+                        if layout_mismatch is not None:
+                            logger.error(
+                                "Rejecting transfers to decode session %s: %s",
+                                mooncake_session_id,
+                                layout_mismatch,
+                            )
+                        else:
+                            logger.debug(
+                                f"Register KVArgs from {mooncake_session_id} successfully"
+                            )
+                        continue
                     else:
-                        logger.debug(
-                            f"Register KVArgs from {mooncake_session_id} successfully"
-                        )
-                    continue
-                else:
-                    required_dst_info_num = int(waiting_req_bytes[7].decode("ascii"))
-                    if self.kv_shard_state_peer_only:
-                        self._reject_decode_without_fan_in(
-                            mooncake_session_id, required_dst_info_num
-                        )
-                    room = int(room)
-                    if room not in self.transfer_infos:
-                        self.transfer_infos[room] = {}
-
-                    self.transfer_infos[room][mooncake_session_id] = (
-                        TransferInfo.from_zmq(waiting_req_bytes)
+                        parsed_info = TransferInfo.from_zmq(waiting_req_bytes)
+                        required_dst_info_num = parsed_info.required_dst_info_num
+                        room_id = parsed_info.room
+                        room_known = (
+                            room_id in self.request_status
+                            and self.request_status.get(room_id) != KVPoll.Failed
+                        ) or (self.deferred_bootstrap is not None)
+                        if not room_known:
+                            logger.warning(
+                                "Dropping TransferInfo for unknown/inactive room %s from session %s",
+                                room_id,
+                                mooncake_session_id,
+                            )
+                            continue
+                        if (
+                            not parsed_info.is_dummy
+                            and mooncake_session_id not in self.decode_kv_args_table
+                        ):
+                            logger.warning(
+                                "Dropping TransferInfo for room %s from unregistered session %s",
+                                room_id,
+                                mooncake_session_id,
+                            )
+                            continue
+                        room_bucket = self.transfer_infos.get(room_id)
+                        if (
+                            room_bucket is not None
+                            and mooncake_session_id not in room_bucket
+                            and len(room_bucket) >= required_dst_info_num
+                        ):
+                            logger.warning(
+                                "Dropping excess TransferInfo for room %s (already at %d destinations)",
+                                room_id,
+                                required_dst_info_num,
+                            )
+                            continue
+                        if self.kv_shard_state_peer_only:
+                            self._reject_decode_without_fan_in(
+                                mooncake_session_id, required_dst_info_num
+                            )
+                        if room_bucket is None:
+                            self.transfer_infos[room_id] = {}
+                        self.transfer_infos[room_id][mooncake_session_id] = parsed_info
+                        # NOTE: after bootstrapping we can mark the req as waiting for input
+                        if len(self.transfer_infos[room_id]) == required_dst_info_num:
+                            self.resolve_kv_replica_factor(self.transfer_infos[room_id])
+                            self.req_to_decode_prefix_len[room_id] = next(
+                                (
+                                    info.decode_prefix_len
+                                    for info in self.transfer_infos[room_id].values()
+                                    if info.decode_prefix_len is not None
+                                ),
+                                0,
+                            )
+                            self.update_status(room_id, KVPoll.WaitingForInput)
+                except Exception as exc:
+                    logger.warning(
+                        "Dropping malformed Mooncake bootstrap ZMQ frame (CVE-2026-112269 guard): %s",
+                        exc,
                     )
-                    # NOTE: after bootstrapping we can mark the req as waiting for input
-                    if len(self.transfer_infos[room]) == required_dst_info_num:
-                        self.resolve_kv_replica_factor(self.transfer_infos[room])
-                        self.req_to_decode_prefix_len[room] = next(
-                            (
-                                info.decode_prefix_len
-                                for info in self.transfer_infos[room].values()
-                                if info.decode_prefix_len is not None
-                            ),
-                            0,
-                        )
-                        self.update_status(room, KVPoll.WaitingForInput)
 
         t = threading.Thread(target=bootstrap_thread, daemon=True)
         t.start()

@@ -950,6 +950,10 @@ class Envs:
     # "use_direct_io": false key in --hicache-storage-backend-extra-config.
     SGLANG_HICACHE_NIXL_USE_DIRECT_IO = EnvBool(True)
     SGLANG_HUGEPAGE_SIZE = EnvStr("")
+    # CED: bind the HiCache host allocator to the socket-local NUMA node.
+    SGLANG_HICACHE_NUMA_LOCAL = EnvBool(False)
+    SGLANG_HICACHE_NUMA_NODE_OVERRIDE = EnvInt(None)
+    SGLANG_HICACHE_NUMA_STRICT_PROOF = EnvBool(False)
     # off: normal pages; prefer: hugepages with normal-page fallback;
     # required: hugepages only, failing immediately when unavailable.
     # Empty preserves compatibility: off when SIZE is empty, otherwise prefer.
@@ -991,6 +995,12 @@ class Envs:
     SGLANG_TENT_CONFIG_OVERRIDE = EnvStr(None)
     SGLANG_ENABLE_FAILED_SESSION_PROBE = EnvBool(True)
     SGLANG_FAILED_SESSION_PROBE_INTERVAL_S = EnvFloat(30.0)
+    # CVE-2026-112269: Mooncake ZMQ PULL control-plane hardening.
+    SGLANG_DISAGG_ZMQ_BIND_HOST = EnvStr(None)
+    SGLANG_MOONCAKE_ZMQ_AUTH_TOKEN = EnvStr(None, secret=True)
+    SGLANG_MOONCAKE_MAX_ZMQ_MSG_BYTES = EnvInt(4 * 1024 * 1024)
+    SGLANG_MOONCAKE_ZMQ_RCVHWM = EnvInt(2048)
+    SGLANG_MOONCAKE_MAX_REGISTERED_PEERS = EnvInt(1024)
     SGLANG_FAILED_SESSION_PROBE_MAX_INTERVAL_S = EnvFloat(300.0)
     SGLANG_FAILED_SESSION_IDLE_TIMEOUT_S = EnvFloat(600.0)
 

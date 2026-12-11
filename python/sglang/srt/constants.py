@@ -3,7 +3,14 @@ from typing import Optional
 # GPU Memory Types
 GPU_MEMORY_TYPE_KV_CACHE = "kv_cache"
 GPU_MEMORY_TYPE_WEIGHTS = "weights"
+GPU_MEMORY_TYPE_DECODER_WEIGHTS = "decoder_weights"
 GPU_MEMORY_TYPE_CUDA_GRAPH = "cuda_graph"
+
+# CED temporal batching unmaps/remaps only late decoder layers + DSpark + decode CUDA graphs
+CED_DECODER_PHASE_MEMORY_TYPES = [
+    GPU_MEMORY_TYPE_DECODER_WEIGHTS,
+    GPU_MEMORY_TYPE_CUDA_GRAPH,
+]
 
 GPU_MEMORY_ALL_TYPES = [
     GPU_MEMORY_TYPE_KV_CACHE,

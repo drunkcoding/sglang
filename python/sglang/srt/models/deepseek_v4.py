@@ -3974,19 +3974,60 @@ class DeepseekV4Model(nn.Module):
             and config.hc_pre_from_prev_sublayer
             else None
         )
+        from sglang.srt.constants import (
+            GPU_MEMORY_TYPE_DECODER_WEIGHTS,
+            GPU_MEMORY_TYPE_WEIGHTS,
+        )
+        from sglang.srt.utils.torch_memory_saver_adapter import TorchMemorySaverAdapter
+
+        self.enable_ced_temporal_batch = bool(
+            getattr(get_exec().features, "enable_ced_temporal_batch", False)
+        )
+        self._ced_memory_saver = (
+            TorchMemorySaverAdapter.create(
+                enable=get_exec().features.enable_memory_saver
+            )
+            if self.enable_ced_temporal_batch
+            else None
+        )
+        ced_cutoff = (
+            max(config.kv_source_layer_ids) + 1
+            if (self.enable_ced_temporal_batch and config.kv_source_layer_ids)
+            else config.num_hidden_layers
+        )
+
+        def _ced_region(is_decoder: bool):
+            if self._ced_memory_saver is None:
+                return nullcontext()
+            if is_decoder:
+                return self._ced_memory_saver.region(
+                    GPU_MEMORY_TYPE_DECODER_WEIGHTS, enable_cpu_backup=False
+                )
+            return self._ced_memory_saver.region(
+                GPU_MEMORY_TYPE_WEIGHTS,
+                enable_cpu_backup=get_exec().features.enable_weights_cpu_backup,
+            )
+
+        self._ced_region_fn = _ced_region
+        self._ced_cutoff_layer = ced_cutoff
         self.engram_layout = EngramLayout.from_config(config)
+
+        def _build_layer_with_region(idx: int, prefix: str):
+            with _ced_region(is_decoder=(idx >= ced_cutoff)):
+                return DeepseekV4DecoderLayer(
+                    config=config,
+                    layer_id=idx,
+                    quant_config=quant_config,
+                    prefix=prefix,
+                    alt_streams=self.alt_streams,
+                    engram_layout=self.engram_layout,
+                    hc_stats_stream=self.hc_stats_stream,
+                    moe_routed_quant_stream=self.moe_routed_quant_stream,
+                )
+
         self.layers, self.start_layer, self.end_layer = make_pp_layers(
             config.num_hidden_layers,
-            lambda idx, prefix: DeepseekV4DecoderLayer(
-                config=config,
-                layer_id=idx,
-                quant_config=quant_config,
-                prefix=prefix,
-                alt_streams=self.alt_streams,
-                engram_layout=self.engram_layout,
-                hc_stats_stream=self.hc_stats_stream,
-                moe_routed_quant_stream=self.moe_routed_quant_stream,
-            ),
+            _build_layer_with_region,
             prefix=add_prefix("layers", prefix),
             final_read=hc_boundary.FinalRead() if _is_cuda else None,
             stage_facts=functools.partial(hc_boundary.stages, config)
@@ -3994,7 +4035,8 @@ class DeepseekV4Model(nn.Module):
             else None,
         )
         if self.pp_group.is_last_rank:
-            self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+            with _ced_region(is_decoder=True):
+                self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         else:
             self.norm = PPMissingLayer()
         self.gemm_output_zero_allocator_size = 0
@@ -4031,7 +4073,10 @@ class DeepseekV4Model(nn.Module):
         # The tail starts at the last kv_source layer, whose compressed KV is first
         # written for every row (DeepseekV4AttnBackend.write_tail_source_kv).
         self.tail_writes_source_kv = False
-        if get_exec().features.enable_decoder_swa_bounded_replay:
+        if (
+            get_exec().features.enable_decoder_swa_bounded_replay
+            or self.enable_ced_temporal_batch
+        ):
             assert config.kv_source_layer_ids, (
                 "decoder SWA bounded replay needs kv_source_layer_ids"
             )
@@ -4177,9 +4222,12 @@ class DeepseekV4Model(nn.Module):
                 bcg_deepseek_v4_engram_hash_ids(self.engram_hasher, input_ids, hash_ids)
             else:
                 hash_ids = self.engram_hasher(input_ids, forward_batch)
+        encoder_only = bool(getattr(forward_batch, "encoder_only_prefill", False))
         tail = None
         if (
             self.late_layer_start is not None
+            and not encoder_only
+            and get_exec().features.enable_decoder_swa_bounded_replay
             and forward_batch.forward_mode.is_extend_without_speculative()
         ):
             attn_backend = get_attn_backend()
@@ -4220,11 +4268,16 @@ class DeepseekV4Model(nn.Module):
         # its producer update explicitly before these readers below.
         # mHC assumes full token rows per rank; LayerNorm SP needs its own path.
         assert not get_forward().sp_active
+        active_end_layer = (
+            min(self.end_layer, self.late_layer_start)
+            if (encoder_only and self.late_layer_start is not None)
+            else self.end_layer
+        )
         state = mhc.HcState(hidden_states)
         if _is_cuda:
             residual_batch.start(forward_batch)
             hidden_states = residual_batch.set_written(state, forward_batch)
-        for i in range(self.start_layer, self.end_layer):
+        for i in range(self.start_layer, active_end_layer):
             if _is_cuda:
                 layer = self.layers[i]
                 if (
@@ -4412,7 +4465,7 @@ class DeepseekV4Model(nn.Module):
                 hidden_states, forward_batch, hc_boundary.FinalRead(), None
             )
             residual_batch.clear(forward_batch)
-        state = state.materialized(self.layers[self.end_layer - 1].hc_cfg)
+        state = state.materialized(self.layers[active_end_layer - 1].hc_cfg)
         if saved_dp is not None:
             exit_late_layer_dp(forward_batch, saved_dp)
         if saved_full is not None:
@@ -4470,7 +4523,15 @@ class DeepseekV4Model(nn.Module):
             _model_forward_tbo_merge_key,
         )
 
-        layers = [self.layers[i] for i in range(self.start_layer, self.end_layer)]
+        non_hc_end = (
+            min(self.end_layer, self.late_layer_start)
+            if (
+                getattr(forward_batch, "encoder_only_prefill", False)
+                and self.late_layer_start is not None
+            )
+            else self.end_layer
+        )
+        layers = [self.layers[i] for i in range(self.start_layer, non_hc_end)]
         operations_strategy = OperationsStrategy.init_new_tbo(
             layers, forward_batch.global_forward_mode
         )
@@ -4752,6 +4813,18 @@ class DeepseekV4Model(nn.Module):
             # Flatten 3D mHC tensor for PP IPC.
             return PPProxyTensors({"hidden_states": hidden_states.flatten(1)})
 
+        if getattr(forward_batch, "encoder_only_prefill", False):
+            # Phase-1 CED prefill: L20..39 and self.norm are unmapped; return early
+            # right after L0..19 have populated all compressed KV + Indexer pools.
+            flat_stub = (
+                hidden_states[:, 0, :] if hidden_states.ndim == 3 else hidden_states
+            )
+            return (
+                ((flat_stub, flat_stub), dspark_aux_hidden_states)
+                if capture_dspark
+                else (flat_stub, flat_stub)
+            )
+
         pre_hc_head = hidden_states.flatten(1)
 
         if self.hc_pre_from_prev_sublayer:
@@ -4890,13 +4963,14 @@ class DeepseekV4ForCausalLM(
             if self.pp_group.world_size == 1 and config.tie_word_embeddings:
                 self.lm_head = self.model.embed_tokens
             else:
-                self.lm_head = ParallelLMHead(
-                    config.vocab_size,
-                    config.hidden_size,
-                    quant_config=quant_config,
-                    prefix=add_prefix("lm_head", prefix),
-                    use_attn_tp_group=get_parallel().enable_dp_lm_head,
-                )
+                with self.model._ced_region_fn(is_decoder=True):
+                    self.lm_head = ParallelLMHead(
+                        config.vocab_size,
+                        config.hidden_size,
+                        quant_config=quant_config,
+                        prefix=add_prefix("lm_head", prefix),
+                        use_attn_tp_group=get_parallel().enable_dp_lm_head,
+                    )
         else:
             self.lm_head = PPMissingLayer()
         self.logits_processor = LogitsProcessor(config)
@@ -5196,6 +5270,15 @@ class DeepseekV4ForCausalLM(
             hidden_states, aux_hidden_states = hidden_states
         hidden_states, pre_hc_head = hidden_states
 
+        if getattr(forward_batch, "encoder_only_prefill", False):
+            from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+
+            return LogitsProcessorOutput(
+                next_token_logits=hidden_states.new_zeros(
+                    (forward_batch.batch_size, 1)
+                )
+            )
+
         logits_metadata = forward_batch
         tail = self._get_dspark_prefill_tail(forward_batch)
         token_indices = None
@@ -5334,6 +5417,22 @@ class DeepseekV4ForCausalLM(
         for i, layer in enumerate(layers):
             if isinstance(layer, DeepseekV4PlatformDecoderLayer):
                 layer.bind_next(layers[i + 1] if i + 1 < len(layers) else None)
+        if self.model.enable_ced_temporal_batch:
+            from sglang.srt.mem_cache.ced_pinned_weight_mirror import (
+                get_global_ced_weight_mirror,
+            )
+
+            mirror = get_global_ced_weight_mirror()
+            cutoff = self.model._ced_cutoff_layer
+            for lid in range(max(self.model.start_layer, cutoff), self.model.end_layer):
+                mirror.register_module(f"target.layers.{lid}", self.model.layers[lid])
+            if not isinstance(self.model.norm, PPMissingLayer):
+                mirror.register_module("target.norm", self.model.norm)
+            if (
+                not isinstance(self.lm_head, PPMissingLayer)
+                and self.lm_head is not self.model.embed_tokens
+            ):
+                mirror.register_module("target.lm_head", self.lm_head)
 
     def precompile_kernels_after_loading(self) -> None:
         from sglang.srt.layers.moe.mega_moe import (

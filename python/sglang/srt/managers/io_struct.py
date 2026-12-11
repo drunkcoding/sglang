@@ -430,6 +430,9 @@ class GenerateReqInput:
     kv_hints: Optional[
         Union[List[Optional[Union[Dict, KvHintsEnvelope]]], Dict, KvHintsEnvelope]
     ] = None
+    # CED Phase-1 encoder-only prefill cutoff (runs layers 0..19 + global KV writeback,
+    # skipping unmapped decoder layers 20..39, final norm, lm_head, and DSpark draft).
+    encoder_only_prefill: bool = False
 
     def regenerate_rid(self):
         """Generate a new request ID and return it."""
@@ -1175,6 +1178,7 @@ class GenerateReqInput:
             extra_key=self.extra_key[i] if self.extra_key is not None else None,
             cache_salt=(self.cache_salt[i] if self.cache_salt is not None else None),
             kv_hints=(self.kv_hints[i] if self.kv_hints is not None else None),
+            encoder_only_prefill=self.encoder_only_prefill,
             no_logs=self.no_logs,
             custom_labels=self.custom_labels,
             return_bytes=self.return_bytes,
@@ -1317,6 +1321,10 @@ class TokenizedGenerateReqInput(BaseReq, kw_only=True):
     # scheduler (encoder disaggregation). A defaulted tail field, so older
     # IPC senders decode as None.
     mm_routing_labels: Optional[Dict[str, List[str]]] = None
+    # Defaulted tail field for CED Phase-1 encoder-only prefill (L0..19 cutoff).
+    # Appended after every pre-existing tail field on purpose: the tail above is
+    # append-only to preserve the positional Rust wire schema.
+    encoder_only_prefill: bool = False
 
     def wrap_pickle_fields(self):
         self.mm_inputs = wrap_object_fields_as_pickle(self.mm_inputs)

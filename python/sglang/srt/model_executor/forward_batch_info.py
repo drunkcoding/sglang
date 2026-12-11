@@ -739,6 +739,8 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     # For ngram embedding
     ngram_embedding_info: Optional[NgramEmbeddingInfo] = None
     encoder_swa_replay: bool = False
+    # CED Phase-1 encoder-only prefill: stop after the last kv_source layer.
+    encoder_only_prefill: bool = False
     # Encoder replay folded into the extend: per-row window floor [num_tokens]
     # int64 (the request's replay start, 0 for other requests).
     encoder_swa_row_floor: Optional[torch.Tensor] = None
@@ -1068,6 +1070,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             dp_prefill_cuda_graph_max_prefix_len=batch.dp_prefill_cuda_graph_max_prefix_len,
             global_forward_mode=batch.global_forward_mode,
             is_prefill_only=batch.is_prefill_only,
+            encoder_only_prefill=getattr(batch, "encoder_only_prefill", False),
             beam=beam,
             contains_last_prefill_chunk=contains_last_prefill_chunk,
             extend_is_final_cpu=extend_is_final_cpu,

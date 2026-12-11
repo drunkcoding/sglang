@@ -8,8 +8,8 @@ import sys
 import unittest
 from typing import Dict, List, Optional, Tuple
 
-WORK_ROOT = pathlib.Path("/tmp/sglang-batchgen-dsv41-offline")
-OVERLAY_ROOT = WORK_ROOT / "overlay"
+WORK_ROOT = pathlib.Path(__file__).resolve().parents[2]
+OVERLAY_ROOT = WORK_ROOT
 if str(OVERLAY_ROOT) not in sys.path:
     sys.path.insert(0, str(OVERLAY_ROOT))
 
@@ -239,7 +239,7 @@ class TestConcreteSGLangEngineAdapterAndWiring(unittest.TestCase):
         ).read_text()
         ast.parse(dp_src)
         self.assertIn("int(self.encoder_only_prefill)", dp_src)
-        self.assertIn("tp0_info_cpu[:, 11].max()", dp_src)
+        self.assertIn("tp0_info_cpu[:, 13].max()", dp_src)
         self.assertIn("batch.encoder_only_prefill = mlp_sync_info.any_encoder_only_prefill", dp_src)
 
         # 6. Scheduler routes encoder_only_prefill through self.tp_worker (bypassing DSpark draft_worker)

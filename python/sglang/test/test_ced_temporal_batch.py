@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
 
-OVERLAY_DIR = Path("/tmp/sglang-batchgen-dsv41-offline/overlay")
+OVERLAY_DIR = Path(__file__).resolve().parents[2]
 
 try:
     import torch  # type: ignore

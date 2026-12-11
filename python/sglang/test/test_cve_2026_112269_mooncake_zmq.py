@@ -11,8 +11,8 @@ import sys
 import types
 import unittest
 
-WORK_ROOT = pathlib.Path("/tmp/sglang-batchgen-dsv41-offline")
-OVERLAY_ROOT = WORK_ROOT / "overlay"
+WORK_ROOT = pathlib.Path(__file__).resolve().parents[2]
+OVERLAY_ROOT = WORK_ROOT
 if str(OVERLAY_ROOT) not in sys.path:
     sys.path.insert(0, str(OVERLAY_ROOT))
 
@@ -110,10 +110,14 @@ class TestCVE2026112269MooncakeZMQHardening(unittest.TestCase):
         self.assertEqual(self.envs.SGLANG_MOONCAKE_ZMQ_RCVHWM.get(), 2048)
         self.assertEqual(self.envs.SGLANG_MOONCAKE_MAX_REGISTERED_PEERS.get(), 1024)
 
-        # Verify SGLang's < 30 fields per section AST invariant in environ.py
+        # Verify SGLang's < 30 fields per section AST invariant in environ.py.
+        # The exact field count is NOT pinned: upstream adds envs to this section
+        # between releases (v1.0.0 carries 24 where the v0.5.22 base had 15), so
+        # an equality check would only track the upstream version, not this port.
         lines = (OVERLAY_ROOT / "sglang/srt/environ.py").read_text().splitlines()
         in_section = False
         count = 0
+        section_fields = set()
         for line in lines:
             if "# KV-transfer staging and Mooncake transport" in line:
                 in_section = True
@@ -123,8 +127,18 @@ class TestCVE2026112269MooncakeZMQHardening(unittest.TestCase):
                     break
                 if "= Env" in line:
                     count += 1
-        self.assertEqual(count, 15)
+                    section_fields.add(line.strip().split(" = ")[0])
         self.assertLess(count, 30)
+        # What this port actually owns: the five CVE-2026-112269 knobs must live
+        # in this section.
+        for field in (
+            "SGLANG_DISAGG_ZMQ_BIND_HOST",
+            "SGLANG_MOONCAKE_ZMQ_AUTH_TOKEN",
+            "SGLANG_MOONCAKE_MAX_ZMQ_MSG_BYTES",
+            "SGLANG_MOONCAKE_ZMQ_RCVHWM",
+            "SGLANG_MOONCAKE_MAX_REGISTERED_PEERS",
+        ):
+            self.assertIn(field, section_fields)
 
     def test_bounded_unpack_rejects_oom_headers_and_truncation(self) -> None:
         pack_int_lists = self.unpack_ns["pack_int_lists"]

@@ -208,8 +208,8 @@ def resolve_compressed_kv_layout(
 
 def select_dsv4_kv_layout() -> Tuple[KVLayout, Optional[str]]:
     """The (main-cache layout, compressed-cache option) for a new DeepSeek-V4
-    family pool; the V4.1 layouts exist only in SM100 / SM103 FlashMLA or gfx950
-    AITER attention."""
+    family pool; the V4.1 layouts are supported on Blackwell (SM100 / SM103 /
+    SM120) CUDA GPUs and gfx950 AITER attention."""
     mode = envs.SGLANG_DSV4_KV_LAYOUT.get().lower()
     option = envs.SGLANG_DSV4_COMPRESSED_KV_LAYOUT.get().lower()
     if get_exec().kernel.dsv4_attn_backend == "flashmla_mega" and mode != "v41_new":
@@ -227,6 +227,15 @@ def select_dsv4_kv_layout() -> Tuple[KVLayout, Optional[str]]:
         and torch.version.cuda is not None
         and torch.cuda.get_device_capability()[0] == 10
     )
+    # The block-split V41 / V41_FP4 layouts also run on SM120, where the SM120
+    # FlashMLA path reads them (Triton, or FlashInfer's DSV4_1 kernel behind
+    # SGLANG_SM120_V41_FLASHINFER).  The interleaved `_NEW` arrangements stay
+    # SM100 / SM103 only: no SM120 reader implements them.
+    is_blackwell_v41 = (
+        torch.cuda.is_available()
+        and torch.version.cuda is not None
+        and torch.cuda.get_device_capability()[0] in (10, 12)
+    )
     if _is_hip:
         supported = (
             is_gfx95_supported() and resolve_hip_flashmla_backend() == "aiter_sparse"
@@ -239,10 +248,17 @@ def select_dsv4_kv_layout() -> Tuple[KVLayout, Optional[str]]:
                 "which reads the block-split v41 layout"
             )
         return KVLayout.V41, option
-    if mode == "auto" and not is_sm100:
+    if mode == "auto" and not is_blackwell_v41:
         return KVLayout.V4, None
-    assert is_sm100, "the V4.1 KV cache layouts need an SM100 / SM103 GPU"
-    return (KVLayout.V41_NEW if mode == "v41_new" else KVLayout.V41), option
+    if mode == "v41_new":
+        assert is_sm100, (
+            "the interleaved V4.1 KV cache layouts need an SM100 / SM103 GPU"
+        )
+        return KVLayout.V41_NEW, option
+    assert is_blackwell_v41, (
+        "the V4.1 KV cache layouts need an SM100 / SM103 / SM120 Blackwell GPU"
+    )
+    return KVLayout.V41, option
 
 
 class DeepSeekV4SingleKVPool(KVCache):

@@ -1448,6 +1448,11 @@ class Envs:
     SGLANG_TRTLLM_MHA_FULL_ATTN_KV_SPLITS_MIN_BS = EnvInt(12)
     # SM120 FlashMLA decode backend: "flashinfer" (default), "triton", or "torch".
     SGLANG_SM120_FLASHMLA_BACKEND = EnvStr("flashinfer")
+    # Route the 528-byte KVLayout.V41 main cache through FlashInfer's DSV4_1
+    # SM120 kernel instead of the tiled Triton fallback.  Off by default: the
+    # V41_FP4 extra cache stays on Triton either way, because only the V41 main
+    # path has a real-KV-page A/B behind it.
+    SGLANG_SM120_V41_FLASHINFER = EnvBool(False)
     # Store DeepSeek-V4 SWA KV directly in FlashInfer's 64-token SM120 page
     # layout. The scheduler continues to allocate 256-token logical pages.
     SGLANG_OPT_SM120_DIRECT_SWA_KV = EnvBool(False)
@@ -2171,6 +2176,13 @@ class Envs:
     SGLANG_OPT_DSV41_BF16_INDEX_LOGITS = EnvBool(None)
     # Use the shared FP8 scorer and ragged top-k for Hopper prefill candidates.
     SGLANG_OPT_DSV41_SM90_DEEPGEMM_PREFILL = EnvBool(False)
+    # Force the V4.1 ratio-1/2 index-layer decode top-k off the DeepGEMM paged
+    # fp4 MQA logits kernel (the torch/Triton path) or on, overriding the
+    # arch gate. Unset: DeepGEMM on SM100/SM103, torch/Triton on SM120/SM121,
+    # where the image's deep_gemm legacy paged-mqa wrapper mis-forwards its
+    # arguments and asserts t.is_cuda(). Set to 1 on SM120 to force DeepGEMM
+    # back on once deep_gemm ships a fixed paged wrapper.
+    SGLANG_DSV41_INDEXER_DEEPGEMM_DECODE = EnvBool(None)
     # Prefill index top-k by the sampled-threshold indexers of kernels/ops/attention/dsa/litetopk_prefill
     # (after LiteTopK, https://arxiv.org/abs/2607.11976) instead of dense logits + top-k, on SM100.
     SGLANG_OPT_USE_PREFILL_LITE_TOPK = EnvBool(False)

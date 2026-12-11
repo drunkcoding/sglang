@@ -3431,6 +3431,7 @@ class Scheduler(
                 time_stats=recv_req.time_stats,
                 multi_item_delimiter_indices=recv_req.multi_item_delimiter_indices,
                 token_indices_to_pool=recv_req.token_indices_to_pool,
+                encoder_only_prefill=recv_req.encoder_only_prefill,
             )
             req.tokenizer = self.tokenizer
 
@@ -4760,6 +4761,12 @@ class Scheduler(
                 if bounded_active:
                     self.policy.mark_admission_skipped(req)
                 continue
+            if adder.can_run_list and (
+                req.encoder_only_prefill != adder.can_run_list[0].encoder_only_prefill
+            ):
+                if bounded_active:
+                    self.policy.mark_admission_skipped(req)
+                continue
 
             running_bs = len(running_batch.reqs)
             candidate_beam_width = (
@@ -4960,9 +4967,10 @@ class Scheduler(
             ),
         )
 
-        # Mixed-style chunked prefill
+        # Mixed-style chunked prefill (never mix CED encoder-only prefill with active decode)
         if (
             self.is_mixed_chunk
+            and not new_batch.encoder_only_prefill
             and not running_batch.is_empty()
             and not (new_batch.return_logprob or running_batch.return_logprob)
             # mix_with_running cats input_ids but not input_embeds — shapes would mismatch
@@ -5415,8 +5423,19 @@ class Scheduler(
                         # Spec_v2 fires on_publish mid-worker (between verify and
                         # draft_extend) so schedule prep can overlap with draft_extend.
                         # Non-spec has no later work — scheduler publishes after return.
+                        # CED Phase-1 encoder-only prefill runs on the plain
+                        # tp_worker and never drives the speculative path.
+                        is_enc_only = bool(
+                            getattr(batch, "encoder_only_prefill", False)
+                        )
+                        use_spec_for_batch = (
+                            not batch.spec_algorithm.is_none()
+                        ) and (not is_enc_only)
+                        worker_for_batch = (
+                            self.tp_worker if is_enc_only else self.model_worker
+                        )
                         fwd_kwargs = {}
-                        if not batch.spec_algorithm.is_none():
+                        if use_spec_for_batch:
                             fwd_kwargs["on_publish"] = partial(
                                 self.future_map.publish, future_indices
                             )
@@ -5433,11 +5452,11 @@ class Scheduler(
                             fwd_kwargs["input_ids_from_graph"] = True
 
                         # FIXME: pp is not compatible with overlap
-                        batch_result = self.model_worker.forward_batch_generation(
+                        batch_result = worker_for_batch.forward_batch_generation(
                             batch, **fwd_kwargs
                         )
                         # Deferred decode graph I/O owns this step's relay.
-                        if batch.spec_algorithm.is_none() and not input_ids_from_graph:
+                        if not use_spec_for_batch and not input_ids_from_graph:
                             self.future_map.publish(future_indices, batch.seq_lens + 1)
                         # Park any refs the worker wants kept alive 2 iters
                         # (cross-stream tensor lifetime; pinned in the same
@@ -5476,13 +5495,17 @@ class Scheduler(
                 # Next-iter input_ids relayed via future_map.
                 batch.input_ids = None
 
-                if not batch.spec_algorithm.is_none():
+                if not batch.spec_algorithm.is_none() and not getattr(
+                    batch, "encoder_only_prefill", False
+                ):
                     batch.spec_info = batch_result.next_draft_input
                     batch.spec_info.future_dsa_topk_indices_available = (
                         batch.spec_info.dsa_topk_indices is not None
                     )
                     batch.spec_info.future_indices = future_indices
-            elif not batch.spec_algorithm.is_none():
+            elif not batch.spec_algorithm.is_none() and not getattr(
+                batch, "encoder_only_prefill", False
+            ):
                 is_verify_round = get_parallel().pp_size > 1 and not (
                     batch.forward_mode.is_extend() or batch.is_extend_in_batch
                 )

@@ -15,6 +15,7 @@ separate region at the end of each page.
 
 import logging
 import math
+import os
 from functools import lru_cache
 from typing import FrozenSet, Optional, Tuple
 
@@ -740,6 +741,36 @@ def _split_kv_pages_to_64(
     )
 
 
+# --- V41 FlashInfer compute-precision gate ---------------------------------
+# FlashInfer's functional entry ``_sparse_mla_sm120_paged_attention`` hardcodes
+# ``compute_precision="default"`` (BF16 QK + FP8 PV) in ``_prepared.py``.  Only
+# ``SparseMLASm120Wrapper`` exposes ``compute_precision``.  These two envs opt
+# into the wrapper route; with neither set (or precision left at "default")
+# the functional entry is called exactly as before, so the default path stays
+# byte-for-byte unchanged.
+_V41_FI_PRECISION_ENV = "SGLANG_SM120_V41_FLASHINFER_COMPUTE_PRECISION"
+_V41_FI_BACKEND_ENV = "SGLANG_SM120_V41_FLASHINFER_BACKEND"
+_V41_FI_PRECISIONS = ("default", "bf16", "fp8")
+
+
+def _v41_flashinfer_compute_precision() -> str:
+    """Read the V41 FlashInfer compute precision ("default" | "bf16" | "fp8")."""
+    value = os.environ.get(_V41_FI_PRECISION_ENV, "default").strip().lower()
+    if not value:
+        return "default"
+    if value not in _V41_FI_PRECISIONS:
+        raise ValueError(
+            f"{_V41_FI_PRECISION_ENV} must be one of {list(_V41_FI_PRECISIONS)}, "
+            f"got {value!r}"
+        )
+    return value
+
+
+def _v41_flashinfer_backend() -> str:
+    """Read the V41 FlashInfer wrapper backend (default "auto")."""
+    return os.environ.get(_V41_FI_BACKEND_ENV, "auto").strip().lower() or "auto"
+
+
 def _flash_mla_flashinfer(
     q,
     k_cache,
@@ -808,6 +839,40 @@ def _flash_mla_flashinfer(
 
     output = torch.empty(B, H, head_dim_v, dtype=torch.bfloat16, device=dev)
     out_lse = torch.empty(B, H, dtype=torch.float32, device=dev)
+
+    # Opt-in precision route: only SparseMLASm120Wrapper exposes
+    # compute_precision. With the env unset (or "default") this whole block is
+    # skipped and the functional entry below runs exactly as before.
+    precision = _v41_flashinfer_compute_precision() if v41 else "default"
+    if precision != "default":
+        from flashinfer.mla._sparse_mla_sm120 import SparseMLASm120Wrapper
+
+        wrapper = SparseMLASm120Wrapper(
+            d_v=head_dim_v,
+            kv_scale_format="ue8m0_g32",
+            kv_cache_format="fp8",
+            # use_fi_v41 requires `not is_v41_fp4_extra` (:470), so the extra
+            # cache is never FP4 on this route -- False is an invariant here,
+            # not a guess.
+            extra_kv_fp4=False,
+            compute_precision=precision,
+            backend=_v41_flashinfer_backend(),
+        )
+        wrapper.run(
+            q.squeeze(1) if q.ndim == 4 else q,
+            kv_64,
+            idx,
+            output,
+            softmax_scale,
+            topk_length=topk_length,
+            attn_sink=attn_sink,
+            extra_kv_cache=extra_kv_64,
+            extra_indices=extra_idx,
+            extra_topk_length=extra_topk_length,
+            out_lse=out_lse,
+            return_lse=False,
+        )
+        return (output.unsqueeze(1), None)
 
     # Use split-K for decode-sized batches and paged attention otherwise.
     if B <= _FI_DECODE_MAX_TOKENS:

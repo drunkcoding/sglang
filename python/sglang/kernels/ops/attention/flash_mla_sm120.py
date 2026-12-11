@@ -48,12 +48,39 @@ _NUM_TILES = _NOPE_DIM // _TILE_SIZE  # 7
 _SCALE_STRIDE = _NUM_TILES + 1  # 8 (7 scales + 1 pad)
 _D = _NOPE_DIM + _ROPE_DIM  # 512
 
+# KVLayout.V41 (528 B/tok): 512 FP8 e4m3 + 16 UE8M0 scales (tile=32)
+_V41_FP8_BPT = 528
+_V41_FP8_DATA_BYTES = 512
+_V41_FP8_SCALE_BYTES = 16
+_V41_FP8_TILE = 32
+
+# KVLayout.V41_FP4 (288 B/tok): 256 B packed e2m1 + 32 FP8 e4m3 scales (tile=16)
+_V41_FP4_BPT = 288
+_V41_FP4_DATA_BYTES = 256
+_V41_FP4_SCALE_BYTES = 32
+_V41_FP4_TILE = 16
+_E2M1_MAGNITUDES = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+
+
+def _dequant_e2m1_codes_torch(codes: torch.Tensor) -> torch.Tensor:
+    """Bit-exact inverse of cvt.rn.satfinite.e2m1x2.f32 (preserves -0.0 on 0x8)."""
+    mags = torch.tensor(_E2M1_MAGNITUDES, dtype=torch.float32, device=codes.device)
+    val = mags[(codes & 0x7).long()]
+    neg = (codes & 0x8) != 0
+    return torch.where(neg, -val, val)
+
 
 def _gather_and_dequant(k_cache, indices, page_size):
-    """Gather KV entries from the paged buffer using correct page-internal addressing.
+    """Gather KV entries from the paged buffer using layout-aware page addressing.
+
+    Supports all three DeepSeek-V4/V4.1 paged layouts detected from
+    ``k_cache.shape[-1]`` (bytes per token):
+      - 584 (``KVLayout.V4``): 448 FP8 NoPE + 64 BF16 RoPE + 7 UE8M0 scales (+1 pad)
+      - 528 (``KVLayout.V41``): 512 FP8 (NoPE+RoPE) + 16 UE8M0 scales (per 32 dims)
+      - 288 (``KVLayout.V41_FP4``): 512 packed E2M1 nibbles (256 B) + 32 E4M3 scales (per 16 dims)
 
     Args:
-        k_cache: (num_pages, page_size, 1, bytes_per_token) float8_e4m3fn
+        k_cache: (num_pages, page_size, 1, bytes_per_token) float8_e4m3fn / uint8
                  Non-contiguous view of the raw page buffer.
         indices: (...) int32/int64, token-level indices. -1 = invalid.
         page_size: tokens per page (256)
@@ -62,12 +89,13 @@ def _gather_and_dequant(k_cache, indices, page_size):
         kv: (..., _D) bfloat16, dequantized KV vectors
     """
     idx_shape = indices.shape
-    flat_idx = indices.reshape(-1)  # (N,)
+    flat_idx = indices.reshape(-1).to(torch.long)  # (N,)
     N = flat_idx.shape[0]
     device = k_cache.device
+    bpt = int(k_cache.shape[-1])
 
-    # Page-level addressing
-    page_bytes = k_cache.stride(0)  # actual byte stride between pages
+    # Page-level addressing: stride(0) in elements * element_size() gives true page byte stride
+    page_bytes = k_cache.stride(0) * k_cache.element_size()
     pages = flat_idx // page_size
     offsets = flat_idx % page_size
 
@@ -77,11 +105,68 @@ def _gather_and_dequant(k_cache, indices, page_size):
 
     # Access raw buffer as uint8 — use as_strided to get full page view
     num_pages = k_cache.shape[0]
-    raw_pages = k_cache.as_strided(
-        (num_pages, page_bytes),
-        (page_bytes, 1),
-    ).view(torch.uint8)  # (num_pages, page_bytes) uint8
-    # Note: float8_e4m3fn and uint8 are both 1 byte, view is safe
+    raw_pages = (
+        k_cache.view(torch.uint8).as_strided((num_pages, page_bytes), (page_bytes, 1))
+    )  # (num_pages, page_bytes) uint8
+
+    if bpt == _V41_FP4_BPT:
+        data_base = safe_offsets * _V41_FP4_DATA_BYTES
+        data_offsets = data_base.unsqueeze(-1) + torch.arange(
+            _V41_FP4_DATA_BYTES, device=device, dtype=torch.long
+        )
+        scale_section_offset = page_size * _V41_FP4_DATA_BYTES
+        scale_base = scale_section_offset + safe_offsets * _V41_FP4_SCALE_BYTES
+        scale_offsets = scale_base.unsqueeze(-1) + torch.arange(
+            _V41_FP4_SCALE_BYTES, device=device, dtype=torch.long
+        )
+
+        packed_bytes = raw_pages[
+            safe_pages.unsqueeze(-1).expand_as(data_offsets), data_offsets
+        ]
+        scale_bytes = raw_pages[
+            safe_pages.unsqueeze(-1).expand_as(scale_offsets), scale_offsets
+        ]
+
+        codes = torch.empty((N, _D), dtype=torch.uint8, device=device)
+        codes[:, 0::2] = packed_bytes & 0xF
+        codes[:, 1::2] = packed_bytes >> 4
+        vals = _dequant_e2m1_codes_torch(codes).view(
+            N, _V41_FP4_SCALE_BYTES, _V41_FP4_TILE
+        )
+        scales_f32 = scale_bytes.view(torch.float8_e4m3fn).float().unsqueeze(-1)
+        result = (vals * scales_f32).view(N, _D).to(torch.bfloat16)
+        return result.reshape(*idx_shape, _D)
+
+    if bpt == _V41_FP8_BPT:
+        data_base = safe_offsets * _V41_FP8_DATA_BYTES
+        data_offsets = data_base.unsqueeze(-1) + torch.arange(
+            _V41_FP8_DATA_BYTES, device=device, dtype=torch.long
+        )
+        scale_section_offset = page_size * _V41_FP8_DATA_BYTES
+        scale_base = scale_section_offset + safe_offsets * _V41_FP8_SCALE_BYTES
+        scale_offsets = scale_base.unsqueeze(-1) + torch.arange(
+            _V41_FP8_SCALE_BYTES, device=device, dtype=torch.long
+        )
+
+        data_bytes = raw_pages[
+            safe_pages.unsqueeze(-1).expand_as(data_offsets), data_offsets
+        ]
+        scale_bytes = raw_pages[
+            safe_pages.unsqueeze(-1).expand_as(scale_offsets), scale_offsets
+        ]
+
+        vals_fp8 = (
+            data_bytes.view(torch.float8_e4m3fn)
+            .view(N, _V41_FP8_SCALE_BYTES, _V41_FP8_TILE)
+            .float()
+        )
+        scales_f32 = scale_bytes.view(torch.float8_e8m0fnu).float().unsqueeze(-1)
+        result = (vals_fp8 * scales_f32).view(N, _D).to(torch.bfloat16)
+        return result.reshape(*idx_shape, _D)
+
+    assert bpt == _NOPE_ROPE_STRIDE + _SCALE_STRIDE, (
+        f"Unsupported SM120 KV cache bytes_per_token={bpt}; expected 584, 528, or 288"
+    )
 
     # Compute byte offsets within each page
     # NOPE: page[safe_page, safe_offset * 576 + 0:448]
@@ -225,6 +310,7 @@ def _flash_mla_sm120_prefill(
     extra_k_cache,
     extra_indices,
     extra_topk_length,
+    v41: bool = False,
 ):
     from flashinfer.mla._sparse_mla_sm120 import _sparse_mla_sm120_paged_attention
 
@@ -234,10 +320,17 @@ def _flash_mla_sm120_prefill(
     kv_u8 = k_cache.view(torch.uint8) if k_cache.dtype != torch.uint8 else k_cache
     src_pbs = k_cache.shape[1] if k_cache.ndim >= 3 else _PBS_SRC
     idx = indices.squeeze(1) if indices.dim() == 3 else indices
+    # KVLayout.V41 pages are 16-byte aligned with no footer padding
+    # (256 * 528 = 135168) and DSV4_1 takes a runtime page size, so the
+    # 256 -> 64 split the V4 footer layout needs is not applied here.
     kv_64 = (
-        _split_kv_pages_to_64(kv_u8, src_pbs, touched_indices=idx)
-        if src_pbs != _PBS_DST
-        else kv_u8
+        kv_u8
+        if v41
+        else (
+            _split_kv_pages_to_64(kv_u8, src_pbs, touched_indices=idx)
+            if src_pbs != _PBS_DST
+            else kv_u8
+        )
     )
     extra_kv_u8 = (
         extra_k_cache.view(torch.uint8)
@@ -251,6 +344,10 @@ def _flash_mla_sm120_prefill(
     )
     output = q2.new_empty((num_tokens, num_heads, head_dim_v), dtype=torch.bfloat16)
     out_lse = torch.empty((num_tokens, num_heads), dtype=torch.float32, device=dev)
+    # "auto" at d_qk=512 selects DSV4 (584 B/tok); DSV4_1 needs ue8m0_g32.  The
+    # V4 call keeps its original argument list so an older flashinfer that has
+    # no kv_scale_format / extra_fp4 cannot break the default route.
+    v41_kwargs = {"kv_scale_format": "ue8m0_g32", "extra_fp4": False} if v41 else {}
     _sparse_mla_sm120_paged_attention(
         q2,
         kv_64,
@@ -265,6 +362,7 @@ def _flash_mla_sm120_prefill(
         extra_topk_length=extra_topk_length,
         mid_out=None,
         mid_lse=None,
+        **v41_kwargs,
     )
     return (output.unsqueeze(1), None)
 
@@ -297,6 +395,49 @@ def flashinfer_dsv4_decode_supports_num_heads(num_heads: int, num_tokens: int) -
     return num_tokens <= decode_max_tokens and num_heads in supported_heads
 
 
+_V4_BPT = _NOPE_ROPE_STRIDE + _SCALE_STRIDE  # 584
+
+
+def _v41_flashinfer_available() -> bool:
+    """Whether FlashInfer exposes the DSV4_1 SM120 route this path needs.
+
+    ``_decode_scratch_heads`` / ``_decode_dsv4_num_splits`` / ``_MODEL_TYPE_DSV4_1``
+    are internal to flashinfer 0.7.1+, which ``python/pyproject.toml`` pins.  A
+    different version may rename or drop them, and a wrong scratch shape makes
+    ``_decode_scratch_views`` raise deep inside the kernel, so this fails closed
+    onto the Triton fallback instead of silently taking a path that no longer
+    matches.
+    """
+    if not envs.SGLANG_SM120_V41_FLASHINFER.get():
+        return False
+    try:
+        from packaging.version import InvalidVersion, Version
+
+        from flashinfer import __version__ as flashinfer_version
+    except ImportError:
+        return False
+    try:
+        if Version(flashinfer_version) < Version("0.7.1"):
+            return False
+    except InvalidVersion:
+        return False
+    try:
+        from flashinfer.mla._sparse_mla_sm120 import (
+            _MODEL_TYPE_DSV4_1,
+            _decode_dsv4_num_splits,
+            _decode_scratch_heads,
+            _sparse_mla_sm120_paged_attention,
+        )
+    except ImportError:
+        return False
+    return (
+        callable(_decode_scratch_heads)
+        and callable(_decode_dsv4_num_splits)
+        and callable(_sparse_mla_sm120_paged_attention)
+        and _MODEL_TYPE_DSV4_1 is not None
+    )
+
+
 def flash_mla_with_kvcache_sm120(**kwargs):
     """SM120 FlashMLA sparse decode entry point.
 
@@ -315,7 +456,19 @@ def flash_mla_with_kvcache_sm120(**kwargs):
     extra_indices = kwargs.get("extra_indices_in_kvcache")
     extra_topk_length = kwargs.get("extra_topk_length")
 
-    if _sm120_default_backend == "flashinfer":
+    # Precompiled FlashInfer SM120 sparse MLA expects the 584-byte KVLayout.V4
+    # footer layout by default.  KVLayout.V41 (528 B) has its own DSV4_1 kernel
+    # and is routed to FlashInfer only behind SGLANG_SM120_V41_FLASHINFER;
+    # KVLayout.V41_FP4 (288 B) keeps the tiled SM120 Triton kernel on CUDA (or
+    # the PyTorch fallback on CPU) because it has no real-KV-page A/B yet.
+    main_bpt = int(k_cache.shape[-1])
+    extra_bpt = int(extra_k_cache.shape[-1]) if extra_k_cache is not None else None
+    is_v41_main = main_bpt == _V41_FP8_BPT
+    is_v41_fp4_extra = extra_bpt == _V41_FP4_BPT
+    use_fi_v4 = main_bpt == _V4_BPT and extra_bpt in (None, _V4_BPT)
+    use_fi_v41 = is_v41_main and not is_v41_fp4_extra and _v41_flashinfer_available()
+
+    if _sm120_default_backend == "flashinfer" and (use_fi_v4 or use_fi_v41):
         if q.shape[0] > SM120_DECODE_MAX_TOKENS:
             return _flash_mla_sm120_prefill(
                 q,
@@ -328,6 +481,7 @@ def flash_mla_with_kvcache_sm120(**kwargs):
                 extra_k_cache,
                 extra_indices,
                 extra_topk_length,
+                v41=use_fi_v41,
             )
         return _flash_mla_flashinfer(
             q,
@@ -340,9 +494,13 @@ def flash_mla_with_kvcache_sm120(**kwargs):
             extra_k_cache,
             extra_indices,
             extra_topk_length,
+            v41=use_fi_v41,
         )
 
-    if _sm120_default_backend == "triton":
+    if (
+        _sm120_default_backend == "triton"
+        or (_sm120_default_backend == "flashinfer" and not (use_fi_v4 or use_fi_v41))
+    ) and q.is_cuda:
         from sglang.kernels.ops.attention.flash_mla_sm120_triton import (
             flash_mla_sparse_decode_triton,
         )
@@ -593,6 +751,7 @@ def _flash_mla_flashinfer(
     extra_k_cache,
     extra_indices,
     extra_topk_length,
+    v41: bool = False,
 ):
     """FlashInfer SM120 sparse MLA via the paged-attention dispatcher.
 
@@ -600,6 +759,11 @@ def _flash_mla_flashinfer(
     FlashInfer decode_dsv4 fast path requires page_block_size=64 (footer: 64*576 + 64*8).
     We split 256-token pages into 4 virtual 64-token pages.
     Token indices are invariant under page-split (identity mapping).
+
+    ``v41=True`` selects the DSV4_1 route for the 528-byte KVLayout.V41 main
+    cache: no page split (its pages are already 16-byte aligned and unpadded,
+    and DSV4_1 takes a runtime page size), ``kv_scale_format="ue8m0_g32"``, and
+    the split-K scratch shapes FlashInfer itself derives.
     """
     from flashinfer.mla._sparse_mla_sm120 import (
         _DECODE_MAX_TOKENS as _FI_DECODE_MAX_TOKENS,
@@ -620,9 +784,13 @@ def _flash_mla_flashinfer(
     kv_u8 = k_cache.view(torch.uint8) if k_cache.dtype != torch.uint8 else k_cache
     src_pbs = k_cache.shape[1] if k_cache.ndim >= 3 else _PBS_SRC
     kv_64 = (
-        _split_kv_pages_to_64(kv_u8, src_pbs, touched_indices=idx)
-        if src_pbs != _PBS_DST
-        else kv_u8
+        kv_u8
+        if v41
+        else (
+            _split_kv_pages_to_64(kv_u8, src_pbs, touched_indices=idx)
+            if src_pbs != _PBS_DST
+            else kv_u8
+        )
     )
 
     extra_kv_u8 = (
@@ -645,18 +813,39 @@ def _flash_mla_flashinfer(
     if B <= _FI_DECODE_MAX_TOKENS:
         topk = idx.shape[-1]
         extra_topk = extra_idx.shape[-1] if extra_idx is not None else 0
-        _BI = 64
-        num_splits = (topk + _BI - 1) // _BI + (
-            (extra_topk + _BI - 1) // _BI if extra_topk > 0 else 0
-        )
+        if v41:
+            # FlashInfer owns both dims: the scratch head dim is exactly 8 for
+            # H == 8 and otherwise padded to a multiple of 16, and num_splits
+            # counts 64-wide chunks of both caches. Guessing either one makes
+            # _decode_scratch_views raise.
+            from flashinfer.mla._sparse_mla_sm120 import (
+                _MODEL_TYPE_DSV4_1,
+                _decode_dsv4_num_splits,
+                _decode_scratch_heads,
+            )
+
+            scratch_heads = _decode_scratch_heads(H)
+            num_splits = _decode_dsv4_num_splits(topk, extra_topk, _MODEL_TYPE_DSV4_1)
+        else:
+            scratch_heads = H
+            _BI = 64
+            num_splits = (topk + _BI - 1) // _BI + (
+                (extra_topk + _BI - 1) // _BI if extra_topk > 0 else 0
+            )
         mid_out = torch.empty(
-            B, H, num_splits, head_dim_v, dtype=torch.bfloat16, device=dev
+            B, scratch_heads, num_splits, head_dim_v, dtype=torch.bfloat16, device=dev
         )
-        mid_lse = torch.empty(B, H, num_splits, dtype=torch.float32, device=dev)
+        mid_lse = torch.empty(
+            B, scratch_heads, num_splits, dtype=torch.float32, device=dev
+        )
     else:
         mid_out = None
         mid_lse = None
 
+    # "auto" at d_qk=512 selects DSV4 (584 B/tok); DSV4_1 needs ue8m0_g32.  The
+    # V4 call keeps its original argument list so an older flashinfer that has
+    # no kv_scale_format / extra_fp4 cannot break the default route.
+    v41_kwargs = {"kv_scale_format": "ue8m0_g32", "extra_fp4": False} if v41 else {}
     _sparse_mla_sm120_paged_attention(
         q.squeeze(1) if q.ndim == 4 else q,
         kv_64,
@@ -672,6 +861,7 @@ def _flash_mla_flashinfer(
         extra_topk_length=extra_topk_length,
         mid_out=mid_out,
         mid_lse=mid_lse,
+        **v41_kwargs,
     )
 
     return (output.unsqueeze(1), None)

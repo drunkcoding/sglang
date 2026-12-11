@@ -205,34 +205,291 @@ def _tiled_sparse_decode_kernel(
     tl.store(LSE_ptr + bid * H + hid, lse)
 
 
+# V4.1 KV cache layout constants
+_V4_BPT = 584
+_V41_FP8_BPT = 528
+_V41_FP8_DATA_STRIDE = 512
+_V41_FP8_SCALE_STRIDE = 16
+_V41_FP4_BPT = 288
+_V41_FP4_DATA_STRIDE = 256
+_V41_FP4_SCALE_STRIDE = 32
+
+
+@triton.jit
+def _ue8m0_to_fp32_sm120(scale_u8):
+    normal = (scale_u8.to(tl.int32) << 23).to(tl.float32, bitcast=True)
+    denormal = tl.full(scale_u8.shape, 0x00400000, tl.int32).to(
+        tl.float32, bitcast=True
+    )
+    scale = tl.where(scale_u8 == 0, denormal, normal)
+    return tl.where(scale_u8 == 255, float("nan"), scale)
+
+
+@triton.jit
+def _e2m1_code_to_fp32_sm120(code):
+    m = code & 7
+    e = m >> 1
+    f = (m & 1).to(tl.float32)
+    mag = tl.where(e == 0, 0.5 * f, tl.exp2((e - 1).to(tl.float32)) * (1.0 + 0.5 * f))
+    sign = (code & 8).to(tl.int32) << 28
+    return (mag.to(tl.int32, bitcast=True) | sign).to(tl.float32, bitcast=True)
+
+
+@triton.autotune(
+    configs=[
+        triton.Config({"BLOCK_T": 16}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_T": 16}, num_warps=8, num_stages=2),
+        triton.Config({"BLOCK_T": 32}, num_warps=8, num_stages=2),
+    ],
+    key=["topk_rounded"],
+)
+@triton.jit
+def _tiled_sparse_decode_v41_fp8_kernel(
+    Q_ptr,
+    cache_fp8_ptr,
+    cache_uint8_ptr,
+    indices_ptr,
+    topk_len_ptr,
+    O_ptr,
+    LSE_ptr,
+    sm_scale: tl.float32,
+    page_size: tl.int32,
+    page_bytes: tl.int64,
+    scale_section_off: tl.int64,
+    H: tl.int32,
+    topk: tl.int32,
+    topk_rounded: tl.int32,
+    has_topk_len: tl.constexpr,
+    stride_qb: tl.int32,
+    stride_qh: tl.int32,
+    stride_ob: tl.int32,
+    stride_oh: tl.int32,
+    stride_ib: tl.int32,
+    HEAD_DIM: tl.constexpr,  # 512
+    BLOCK_T: tl.constexpr,
+):
+    """Tiled SM120 sparse decode for KVLayout.V41 (528 B/tok: 512 FP8 + 16 UE8M0)."""
+    bid = tl.program_id(0)
+    hid = tl.program_id(1)
+
+    q_base = bid * stride_qb + hid * stride_qh
+    d_offs = tl.arange(0, HEAD_DIM)
+    q_vec = tl.load(Q_ptr + q_base + d_offs).to(tl.float32) * sm_scale
+
+    valid_topk = topk
+    if has_topk_len:
+        valid_topk = tl.load(topk_len_ptr + bid).to(tl.int32)
+        valid_topk = tl.minimum(valid_topk, topk)
+
+    m_i: tl.float32 = -1e30
+    l_i: tl.float32 = 0.0
+    acc = tl.zeros([HEAD_DIM], dtype=tl.float32)
+
+    group_ids = (d_offs // 32).to(tl.int64)
+    t_offs = tl.arange(0, BLOCK_T)
+
+    for tile_start in range(0, topk, BLOCK_T):
+        t_idx = tile_start + t_offs
+        t_in_bounds = t_idx < topk
+        t_valid = t_idx < valid_topk
+
+        raw_indices = tl.load(
+            indices_ptr + bid * stride_ib + t_idx,
+            mask=t_in_bounds,
+            other=-1,
+        )
+        idx_valid = t_valid & (raw_indices >= 0)
+        safe_indices = tl.where(idx_valid, raw_indices, tl.zeros_like(raw_indices))
+        page_ids = (safe_indices // page_size).to(tl.int64)
+        page_offs_t = (safe_indices % page_size).to(tl.int64)
+
+        token_data_bases = page_ids * page_bytes + page_offs_t * 512
+        data_addrs = token_data_bases[:, None] + d_offs[None, :].to(tl.int64)
+        kv_fp8 = tl.load(cache_fp8_ptr + data_addrs, mask=idx_valid[:, None], other=0.0)
+
+        scale_bases = page_ids * page_bytes + scale_section_off + page_offs_t * 16
+        scale_addrs = scale_bases[:, None] + group_ids[None, :]
+        scale_u8 = tl.load(
+            cache_uint8_ptr + scale_addrs, mask=idx_valid[:, None], other=127
+        )
+        kv = tl.where(
+            idx_valid[:, None],
+            (kv_fp8.to(tl.float32) * _ue8m0_to_fp32_sm120(scale_u8))
+            .to(tl.bfloat16)
+            .to(tl.float32),
+            0.0,
+        )
+
+        scores = tl.sum(q_vec[None, :] * kv, axis=1)
+        scores = tl.where(idx_valid, scores, -1e30)
+
+        scores_log2 = scores * LOG2E
+        tile_max = tl.max(scores_log2)
+        m_new = tl.maximum(m_i, tile_max)
+        alpha = tl.math.exp2(m_i - m_new)
+        p = tl.where(idx_valid, tl.math.exp2(scores_log2 - m_new), 0.0)
+
+        l_i = l_i * alpha + tl.sum(p)
+        acc = acc * alpha + tl.sum(p[:, None] * kv, axis=0)
+        m_i = m_new
+
+    safe_l = tl.where(l_i > 0.0, l_i, 1.0)
+    acc = acc / safe_l
+    lse = tl.where(l_i > 0.0, m_i / LOG2E + tl.math.log(safe_l), float("-inf"))
+
+    o_base = bid * stride_ob + hid * stride_oh
+    tl.store(O_ptr + o_base + d_offs, acc.to(tl.bfloat16))
+    tl.store(LSE_ptr + bid * H + hid, lse)
+
+
+@triton.autotune(
+    configs=[
+        triton.Config({"BLOCK_T": 16}, num_warps=4, num_stages=2),
+        triton.Config({"BLOCK_T": 32}, num_warps=8, num_stages=2),
+    ],
+    key=["topk_rounded"],
+)
+@triton.jit
+def _tiled_sparse_decode_v41_fp4_kernel(
+    Q_ptr,
+    cache_fp8_ptr,
+    cache_uint8_ptr,
+    indices_ptr,
+    topk_len_ptr,
+    O_ptr,
+    LSE_ptr,
+    sm_scale: tl.float32,
+    page_size: tl.int32,
+    page_bytes: tl.int64,
+    scale_section_off: tl.int64,
+    H: tl.int32,
+    topk: tl.int32,
+    topk_rounded: tl.int32,
+    has_topk_len: tl.constexpr,
+    stride_qb: tl.int32,
+    stride_qh: tl.int32,
+    stride_ob: tl.int32,
+    stride_oh: tl.int32,
+    stride_ib: tl.int32,
+    PACKED_BYTES: tl.constexpr,  # 256 (512 e2m1 nibbles)
+    BLOCK_T: tl.constexpr,
+):
+    """Tiled SM120 sparse decode for KVLayout.V41_FP4 (288 B/tok: 256 B E2M1 + 32 E4M3).
+
+    Splits Q and V accumulator into even/odd 256-dim lanes so packed bytes are
+    unpacked in registers without materializing a [BLOCK_T, 512] tile in SMEM.
+    """
+    bid = tl.program_id(0)
+    hid = tl.program_id(1)
+
+    q_base = bid * stride_qb + hid * stride_qh
+    boffs = tl.arange(0, PACKED_BYTES)
+    q_even = tl.load(Q_ptr + q_base + 2 * boffs).to(tl.float32) * sm_scale
+    q_odd = tl.load(Q_ptr + q_base + 2 * boffs + 1).to(tl.float32) * sm_scale
+
+    valid_topk = topk
+    if has_topk_len:
+        valid_topk = tl.load(topk_len_ptr + bid).to(tl.int32)
+        valid_topk = tl.minimum(valid_topk, topk)
+
+    m_i: tl.float32 = -1e30
+    l_i: tl.float32 = 0.0
+    acc_even = tl.zeros([PACKED_BYTES], dtype=tl.float32)
+    acc_odd = tl.zeros([PACKED_BYTES], dtype=tl.float32)
+
+    # Byte j holds dims (2j, 2j+1), which share scale group (2j) // 16 == j // 8.
+    byte_scale_group = (boffs // 8).to(tl.int64)
+    t_offs = tl.arange(0, BLOCK_T)
+
+    for tile_start in range(0, topk, BLOCK_T):
+        t_idx = tile_start + t_offs
+        t_in_bounds = t_idx < topk
+        t_valid = t_idx < valid_topk
+
+        raw_indices = tl.load(
+            indices_ptr + bid * stride_ib + t_idx,
+            mask=t_in_bounds,
+            other=-1,
+        )
+        idx_valid = t_valid & (raw_indices >= 0)
+        safe_indices = tl.where(idx_valid, raw_indices, tl.zeros_like(raw_indices))
+        page_ids = (safe_indices // page_size).to(tl.int64)
+        page_offs_t = (safe_indices % page_size).to(tl.int64)
+
+        token_data_bases = page_ids * page_bytes + page_offs_t * 256
+        packed_addrs = token_data_bases[:, None] + boffs[None, :].to(tl.int64)
+        packed = tl.load(
+            cache_uint8_ptr + packed_addrs, mask=idx_valid[:, None], other=0
+        )
+
+        scale_bases = page_ids * page_bytes + scale_section_off + page_offs_t * 32
+        scale_addrs = scale_bases[:, None] + byte_scale_group[None, :]
+        scale = tl.load(
+            cache_fp8_ptr + scale_addrs, mask=idx_valid[:, None], other=0.0
+        ).to(tl.float32)
+
+        kv_even = tl.where(
+            idx_valid[:, None],
+            (_e2m1_code_to_fp32_sm120(packed & 0xF) * scale)
+            .to(tl.bfloat16)
+            .to(tl.float32),
+            0.0,
+        )
+        kv_odd = tl.where(
+            idx_valid[:, None],
+            (_e2m1_code_to_fp32_sm120(packed >> 4) * scale)
+            .to(tl.bfloat16)
+            .to(tl.float32),
+            0.0,
+        )
+
+        scores = tl.sum(q_even[None, :] * kv_even, axis=1) + tl.sum(
+            q_odd[None, :] * kv_odd, axis=1
+        )
+        scores = tl.where(idx_valid, scores, -1e30)
+
+        scores_log2 = scores * LOG2E
+        tile_max = tl.max(scores_log2)
+        m_new = tl.maximum(m_i, tile_max)
+        alpha = tl.math.exp2(m_i - m_new)
+        p = tl.where(idx_valid, tl.math.exp2(scores_log2 - m_new), 0.0)
+
+        l_i = l_i * alpha + tl.sum(p)
+        acc_even = acc_even * alpha + tl.sum(p[:, None] * kv_even, axis=0)
+        acc_odd = acc_odd * alpha + tl.sum(p[:, None] * kv_odd, axis=0)
+        m_i = m_new
+
+    safe_l = tl.where(l_i > 0.0, l_i, 1.0)
+    acc_even = acc_even / safe_l
+    acc_odd = acc_odd / safe_l
+    lse = tl.where(l_i > 0.0, m_i / LOG2E + tl.math.log(safe_l), float("-inf"))
+
+    o_base = bid * stride_ob + hid * stride_oh
+    tl.store(O_ptr + o_base + 2 * boffs, acc_even.to(tl.bfloat16))
+    tl.store(O_ptr + o_base + 2 * boffs + 1, acc_odd.to(tl.bfloat16))
+    tl.store(LSE_ptr + bid * H + hid, lse)
+
+
 def _run_triton_sparse_decode(
     q: torch.Tensor,  # [B, 1, H, D] bf16
-    k_cache: torch.Tensor,  # [num_pages, page_size, 1, bpt] float8
+    k_cache: torch.Tensor,  # [num_pages, page_size, 1, bpt] uint8/float8
     indices: torch.Tensor,  # [B, ...] int32
     topk_length: Optional[torch.Tensor],
     softmax_scale: float,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Run the tiled Triton sparse decode kernel on one paged KV cache."""
+    """Run the tiled Triton sparse decode kernel on one paged KV cache (V4, V41, or V41_FP4)."""
     B, _, H, D = q.shape
     num_pages = k_cache.shape[0]
     page_size = k_cache.shape[1]
-    page_bytes = k_cache.stride(0)  # elements = bytes for float8
+    bpt = int(k_cache.shape[-1])
+    page_bytes = k_cache.stride(0) * k_cache.element_size()
 
-    # Flatten indices to [B, topk]
     flat_indices = indices.reshape(B, -1).contiguous()
     topk = flat_indices.shape[1]
 
-    # Create three typed views of the flat cache memory.
-    # The KV cache may arrive as uint8 or float8_e4m3fn depending on the
-    # sglang version.  Ensure each view has the correct dtype so Triton
-    # interprets the loaded values correctly (FP8 dequant vs raw integer).
-    total_elems = num_pages * page_bytes
-    raw_flat = k_cache.as_strided((total_elems,), (1,))
-    raw_uint8 = raw_flat.view(torch.uint8)
+    raw_uint8 = k_cache.view(torch.uint8).as_strided((num_pages * page_bytes,), (1,))
     raw_fp8 = raw_uint8.view(torch.float8_e4m3fn)
-    raw_bf16 = raw_uint8.view(torch.bfloat16)
 
-    # Squeeze Q: [B, H, D]
     q3 = q.squeeze(1)
     if not q3.is_contiguous():
         q3 = q3.contiguous()
@@ -240,27 +497,81 @@ def _run_triton_sparse_decode(
     out = torch.zeros(B, H, D, dtype=torch.bfloat16, device=q.device)
     lse = torch.full((B, H), float("-inf"), dtype=torch.float32, device=q.device)
 
-    # Round topk for autotune key stability
-    topk_rounded = triton.next_power_of_2(topk)
-
+    topk_rounded = max(16, triton.next_power_of_2(max(topk, 1)))
+    topk_len_arg = (
+        topk_length
+        if topk_length is not None
+        else torch.empty(0, device=q.device, dtype=torch.int32)
+    )
     grid = (B, H)
+
+    if bpt == _V41_FP4_BPT:
+        _tiled_sparse_decode_v41_fp4_kernel[grid](
+            q3,
+            raw_fp8,
+            raw_uint8,
+            flat_indices,
+            topk_len_arg,
+            out,
+            lse,
+            softmax_scale,
+            page_size,
+            int(page_bytes),
+            int(page_size * _V41_FP4_DATA_STRIDE),
+            H,
+            topk,
+            topk_rounded,
+            topk_length is not None,
+            q3.stride(0),
+            q3.stride(1),
+            out.stride(0),
+            out.stride(1),
+            flat_indices.stride(0),
+            PACKED_BYTES=256,
+        )
+        return out.unsqueeze(1), lse.unsqueeze(1)
+
+    if bpt == _V41_FP8_BPT:
+        _tiled_sparse_decode_v41_fp8_kernel[grid](
+            q3,
+            raw_fp8,
+            raw_uint8,
+            flat_indices,
+            topk_len_arg,
+            out,
+            lse,
+            softmax_scale,
+            page_size,
+            int(page_bytes),
+            int(page_size * _V41_FP8_DATA_STRIDE),
+            H,
+            topk,
+            topk_rounded,
+            topk_length is not None,
+            q3.stride(0),
+            q3.stride(1),
+            out.stride(0),
+            out.stride(1),
+            flat_indices.stride(0),
+            HEAD_DIM=512,
+        )
+        return out.unsqueeze(1), lse.unsqueeze(1)
+
+    assert bpt == _V4_BPT, f"Unsupported SM120 KV cache bytes_per_token={bpt}"
+    raw_bf16 = raw_uint8.view(torch.bfloat16)
     _tiled_sparse_decode_kernel[grid](
         q3,
         raw_fp8,
         raw_uint8,
         raw_bf16,
         flat_indices,
-        (
-            topk_length
-            if topk_length is not None
-            else torch.empty(0, device=q.device, dtype=torch.int32)
-        ),
+        topk_len_arg,
         out,
         lse,
         softmax_scale,
         page_size,
-        int(page_bytes),  # page_bytes (int64)
-        int(page_size * _TOKEN_DATA_STRIDE),  # scale_section_off (int64)
+        int(page_bytes),
+        int(page_size * _TOKEN_DATA_STRIDE),
         H,
         topk,
         topk_rounded,
@@ -274,8 +585,6 @@ def _run_triton_sparse_decode(
         ROPE_DIM=_ROPE_DIM,
         NOPE_DIM_RT=_NOPE_DIM,
     )
-
-    # Return [B, 1, H, D] and [B, 1, H]
     return out.unsqueeze(1), lse.unsqueeze(1)
 
 

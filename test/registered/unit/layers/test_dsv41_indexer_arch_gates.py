@@ -67,6 +67,8 @@ class _FakeNonCudaArch:
 def _clear_gate_caches():
     indexer.is_sm100.cache_clear()
     indexer.is_sm100_or_newer.cache_clear()
+    indexer.is_sm120.cache_clear()
+    indexer._use_deep_gemm_decode.cache_clear()
     indexer._use_deep_gemm_prefill.cache_clear()
     indexer._use_sm90_prefill_scores.cache_clear()
     indexer.has_dense_fp4_indexer.cache_clear()
@@ -140,7 +142,43 @@ class TestV41IndexerArchGates(CustomTestCase):
                 index_topk=512,
             )
             self.assertTrue(full.use_deep_gemm_prefill)
-            self.assertTrue(full.use_deep_gemm_decode)
+            # SM120/SM121: the image's deep_gemm legacy *paged* mqa wrapper is
+            # broken there, so decode falls back to torch/Triton by default.
+            self.assertFalse(full.use_deep_gemm_decode)
+
+    def test_deep_gemm_decode_defaults(self):
+        # Unset env: DeepGEMM decode on SM100/SM103 only; SM120/SM121 and
+        # Hopper fall back to the torch/Triton decode indexer.
+        with envs.SGLANG_DSV41_INDEXER_DEEPGEMM_DECODE.override(None):
+            for capability, expected in (
+                ((10, 0), True),
+                ((10, 3), True),
+                ((10, 7), True),
+                ((12, 0), False),
+                ((12, 1), False),
+                ((9, 0), False),
+            ):
+                with self.subTest(capability=capability):
+                    with self._route(_FakeCudaArch(capability)):
+                        self.assertEqual(indexer._use_deep_gemm_decode(), expected)
+            with self._route(_FakeNonCudaArch()):
+                self.assertFalse(indexer._use_deep_gemm_decode())
+
+    def test_deep_gemm_decode_env_override_wins_on_sm120(self):
+        # The escape hatch stays: =1 forces DeepGEMM back on (for when
+        # deep_gemm ships a fixed paged wrapper), =0 forces torch anywhere.
+        for value, expected in ((True, True), (False, False)):
+            with self.subTest(value=value):
+                with (
+                    self._route(_FakeCudaArch((12, 0))),
+                    envs.SGLANG_DSV41_INDEXER_DEEPGEMM_DECODE.override(value),
+                ):
+                    self.assertEqual(indexer._use_deep_gemm_decode(), expected)
+        with (
+            self._route(_FakeCudaArch((10, 0))),
+            envs.SGLANG_DSV41_INDEXER_DEEPGEMM_DECODE.override(False),
+        ):
+            self.assertFalse(indexer._use_deep_gemm_decode())
 
     def test_hopper_prefill_consumer_opt_in(self):
         for deep_gemm_present, enable_consumer in product((False, True), repeat=2):

@@ -44,6 +44,7 @@ __all__ = [
     "has_dense_fp4_indexer",
     "is_sm100",
     "is_sm100_or_newer",
+    "is_sm120",
     "make_candidate_indexer",
     "make_full_topk_indexer",
 ]
@@ -78,8 +79,38 @@ def has_dense_fp4_indexer() -> bool:
 
 
 @functools.cache
+def is_sm120() -> bool:
+    # Consumer Blackwell (SM120 / SM121, e.g. GB10). Distinct from SM100/SM103:
+    # DeepGEMM's *dense* fp8_fp4 mqa-logits kernels dispatch arch 12, but its
+    # legacy *paged* mqa wrapper mis-forwards its arguments and asserts
+    # ``t.is_cuda()`` there, so the paged decode path stays off (see
+    # ``_use_deep_gemm_decode``).
+    return current_arch().is_sm(12)
+
+
+@functools.cache
 def _use_deep_gemm_prefill() -> bool:
     return is_sm100_or_newer() and has_dense_fp4_indexer()
+
+
+@functools.cache
+def _use_deep_gemm_decode() -> bool:
+    """Whether the ratio-1/2 decode top-k scores with DeepGEMM's paged fp4 MQA logits.
+
+    ``SGLANG_DSV41_INDEXER_DEEPGEMM_DECODE`` forces the answer. Unset, the default
+    is the arch gate *minus* SM120/SM121: ``is_sm100_or_newer()`` is true there
+    (major 12 >= 10), but the image's deep_gemm legacy paged-mqa wrapper
+    mis-forwards its arguments (``layout.hpp:50 t.is_cuda()``) and asserts, so
+    consumer Blackwell falls back to the torch/Triton decode indexer by default.
+    SM100/SM103 keep DeepGEMM. Set the env to 1 to force it on again once
+    deep_gemm ships a fixed paged wrapper.
+    """
+    override = envs.SGLANG_DSV41_INDEXER_DEEPGEMM_DECODE.get()
+    if override is not None:
+        return bool(override)
+    if is_sm120():
+        return False
+    return is_sm100_or_newer()
 
 
 @functools.cache
@@ -109,7 +140,7 @@ def make_full_topk_indexer(
         token_to_kv_pool=token_to_kv_pool,
         req_to_token=req_to_token,
         use_deep_gemm_prefill=_use_deep_gemm_prefill() or _use_sm90_prefill_scores(),
-        use_deep_gemm_decode=is_sm100_or_newer(),
+        use_deep_gemm_decode=_use_deep_gemm_decode(),
         use_prefill_lite_topk=use_prefill_lite_topk,
     )
 

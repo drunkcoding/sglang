@@ -508,6 +508,7 @@ POSITIONAL_FIELD_ORDER = (
     "swa_prefix_tails",
     "enable_encoder_swa_bounded_replay",
     "enable_decoder_swa_bounded_replay",
+    "enable_ced_temporal_batch",
     "enable_response_store",
     "disaggregation_decode_host_receive_threshold",
     "qsa_indexer_dtype",

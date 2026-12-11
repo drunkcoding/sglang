@@ -197,6 +197,10 @@ class ExecFeatures(msgspec.Struct):
             resolvable=True,
         ),
     ] = None
+    enable_ced_temporal_batch: A[
+        bool,
+        "Enable CED temporal phase-switching for offline batch inference: isolate late decoder weights (L20..39, norm, lm_head, and DSpark draft model) into the granular 'decoder_weights' CUDA VMM region with a one-shot pinned-DRAM mirror (zero D2H unmap cost) and support encoder-only Phase-1 prefill.",
+    ] = False
     enable_prefill_weight_versions: A[
         bool,
         "Enable returning the weight version that computed each prompt token's KV cache with responses, as meta_info['prefill_weight_versions'].",

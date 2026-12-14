@@ -206,6 +206,40 @@ def test_qsa_pool_routes_to_fused_prepare(monkeypatch, width):
     assert backend._try_fused_kv_attention(q, kv, kv, layer, batch, indices) is marker
     assert captured["new_kv"][3] == width
 
+    if width == 1:
+        return
+
+    # Change only chain eligibility while keeping a direct-compatible layout.
+    from sglang.kernels.ops.attention import qsa_decode
+
+    cache = cache[:, :1].contiguous()
+    backend.compress_ratio = 4
+    backend.qsa_profile = SimpleNamespace(block_topk=512)
+    backend.req_to_token_pool = SimpleNamespace(
+        req_to_token=torch.zeros(1, 64, device="cuda", dtype=torch.int32)
+    )
+    metadata.row_req_pool_indices = batch.req_pool_indices.repeat_interleave(width)
+    metadata.indexer_metadata = SimpleNamespace(
+        decode_logical_positions=torch.arange(width, device="cuda", dtype=torch.int32)
+    )
+    layer.scaling = 1 / 16
+    indices = torch.zeros(width, 512, device="cuda", dtype=torch.int32)
+    kv = q[:, :1]
+
+    def direct(*args, **kwargs):
+        assert kwargs["width"] == width
+        return q
+
+    monkeypatch.setattr(qsa_decode, "direct_decode", direct)
+    for enabled, topk in ((False, 1), (True, None), (True, 2), (True, 1)):
+        backend._direct_verify = enabled
+        batch.spec_info.topk = topk
+        result = backend._try_fused_kv_attention(q, kv, kv, layer, batch, indices)
+        if enabled and topk == 1:
+            assert result.data_ptr() == q.data_ptr()
+        else:
+            assert result is marker
+
 
 @pytest.mark.parametrize("requests", [1, 9, 128])
 @pytest.mark.parametrize("width", [1, 2, 3, 4])

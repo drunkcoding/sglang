@@ -320,6 +320,28 @@ class Envs:
     # Bitwise-exact, shape-guarded Qwen4 PLE decode fusion. Unsupported inputs
     # and phases fall back to the original implementation.
     SGLANG_ENABLE_QWEN4_PLE_FUSION = EnvBool(True)
+    # Rank-invariant global lockstep DP wave pacing: suppresses steady-state
+    # micro-extends across all DP ranks in lockstep using only AllGather-synced
+    # batch.is_extend_in_batch and batch.global_num_tokens (MTP-safe).
+    SGLANG_ENABLE_DP_WAVE_PACING = EnvBool(False)
+    # Number of pure Decode / MTP Verify steps per wave after a steady-state
+    # micro-extend before reopening the Prefill window.
+    SGLANG_DP_WAVE_INTERVAL = EnvInt(12)
+    # Minimum per-rank decode tokens (min(global_num_tokens), or last decode
+    # step's min under MTP separated steps) required before wave pacing arms.
+    SGLANG_DP_WAVE_MIN_DECODE_TOKENS = EnvInt(300)
+    # Global prefill token sum above which wave pacing does not defer, allowing
+    # large multi-chunk prefills to finish without fragmenting TTFT.
+    SGLANG_DP_WAVE_MAX_GLOBAL_PREFILL_TOKENS = EnvInt(16384)
+    # KV cache token_usage high watermark used by --load-balance-method
+    # slot_kv_balanced to steer new requests away from ranks near retraction.
+    SGLANG_DP_LB_KV_HIGH_WATERMARK = EnvFloat(0.90)
+    # Snapshot refresh throttle (ms) in DataParallelController when using
+    # --load-balance-method slot_kv_balanced.
+    SGLANG_DP_LB_REFRESH_MS = EnvFloat(5.0)
+    # Upper bound on scheduler LoadSnapshotWriter.publish_interval (in steps)
+    # when using --load-balance-method slot_kv_balanced.
+    SGLANG_DP_LB_PUBLISH_INTERVAL = EnvInt(2)
     # --ple-offload-backend file: where the sparse, file-backed PLE table lives
     # (deterministic name, reused across restarts), whether prefill-sized
     # gathers hint the page cache first, and an escape hatch for the device

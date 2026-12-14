@@ -109,6 +109,7 @@ class LoadBalanceMethod(Enum):
     FOLLOW_BOOTSTRAP_ROOM = auto()
     TOTAL_REQUESTS = auto()
     TOTAL_TOKENS = auto()
+    SLOT_KV_BALANCED = auto()
 
     @classmethod
     def from_str(cls, method: str):
@@ -124,7 +125,11 @@ class DPBudget:
         self.num_dp_ranks = num_dp_ranks
         self.total_requests = [0] * num_dp_ranks
         self.total_tokens = [0] * num_dp_ranks
+        self.token_usage = [0.0] * num_dp_ranks
+        self.max_total_num_tokens = [0] * num_dp_ranks
+        self.max_running_requests = [0] * num_dp_ranks
         self.last_timestamp = [0.0] * num_dp_ranks
+        self.round_robin_cursor = 0
 
     def update_budget(self, loads):
         """Update budget from shm snapshots, skipping stale reads."""
@@ -136,8 +141,21 @@ class DPBudget:
                 load.num_running_reqs + load.num_waiting_reqs
             )
             self.total_tokens[load.dp_rank] = load.num_total_tokens
+            self.token_usage[load.dp_rank] = float(getattr(load, "token_usage", 0.0))
+            self.max_total_num_tokens[load.dp_rank] = int(
+                getattr(load, "max_total_num_tokens", 0)
+            )
+            self.max_running_requests[load.dp_rank] = int(
+                getattr(load, "max_running_requests", 0)
+            )
 
-    def dispatch(self, method: LoadBalanceMethod, estimated_tokens: int = 0):
+    def dispatch(
+        self,
+        method: LoadBalanceMethod,
+        estimated_tokens: int = 0,
+        active_workers: list[int] | None = None,
+        kv_high_watermark: float = 0.90,
+    ):
         if method == LoadBalanceMethod.TOTAL_REQUESTS:
             target_rank = self.total_requests.index(min(self.total_requests))
         elif method == LoadBalanceMethod.TOTAL_TOKENS:
@@ -146,12 +164,41 @@ class DPBudget:
                 range(self.num_dp_ranks),
                 key=lambda i: (self.total_tokens[i], self.total_requests[i]),
             )
+        elif method == LoadBalanceMethod.SLOT_KV_BALANCED:
+            candidates = (
+                active_workers
+                if active_workers is not None
+                else list(range(self.num_dp_ranks))
+            )
+            if not candidates:
+                raise RuntimeError("No active DP workers are available for routing.")
+            rr = self.round_robin_cursor % self.num_dp_ranks
+            self.round_robin_cursor = (rr + 1) % self.num_dp_ranks
+            target_rank = min(
+                candidates,
+                key=lambda i: (
+                    int(self.token_usage[i] >= kv_high_watermark),
+                    int(
+                        self.max_running_requests[i] > 0
+                        and self.total_requests[i] >= self.max_running_requests[i]
+                    ),
+                    self.total_requests[i],
+                    self.total_tokens[i],
+                    (i - rr) % self.num_dp_ranks,
+                ),
+            )
         else:
             return None
 
-        # Increment the load of that worker by one as a heuristic
+        # Increment the load of that worker speculatively between snapshots
         self.total_requests[target_rank] += 1
         self.total_tokens[target_rank] += estimated_tokens
+        max_toks = self.max_total_num_tokens[target_rank]
+        if max_toks > 0 and estimated_tokens > 0:
+            self.token_usage[target_rank] = min(
+                1.0,
+                self.token_usage[target_rank] + estimated_tokens / max_toks,
+            )
         return target_rank
 
 
@@ -191,11 +238,18 @@ class DataParallelController:
             LoadBalanceMethod.FOLLOW_BOOTSTRAP_ROOM: self.follow_bootstrap_room_scheduler,
             LoadBalanceMethod.TOTAL_REQUESTS: self.total_requests_scheduler,
             LoadBalanceMethod.TOTAL_TOKENS: self.total_tokens_scheduler,
+            LoadBalanceMethod.SLOT_KV_BALANCED: self.slot_kv_balanced_scheduler,
         }
         self.dispatching = dispatch_lookup[self.load_balance_method]
         self.refresh_load_budget_on_dispatch = self.load_balance_method in (
             LoadBalanceMethod.TOTAL_REQUESTS,
             LoadBalanceMethod.TOTAL_TOKENS,
+            LoadBalanceMethod.SLOT_KV_BALANCED,
+        )
+        self._load_budget_refresh_interval_s = (
+            max(0.0, envs.SGLANG_DP_LB_REFRESH_MS.get()) / 1000.0
+            if self.load_balance_method == LoadBalanceMethod.SLOT_KV_BALANCED
+            else 0.02
         )
 
         parallel = get_parallel()
@@ -344,7 +398,7 @@ class DataParallelController:
         # using speculative counters, then refreshes from the real
         # scheduler load for the next batch.
         now = time.perf_counter()
-        if now - self._last_refresh_time < 0.02:
+        if now - self._last_refresh_time < self._load_budget_refresh_interval_s:
             return
         self._last_refresh_time = now
         self.dp_budget.update_budget(self.load_snapshot_reader.read_all())
@@ -911,6 +965,24 @@ class DataParallelController:
         )
         target_worker = self.dp_budget.dispatch(
             LoadBalanceMethod.TOTAL_TOKENS, estimated_tokens=estimated_tokens
+        )
+        sock_send(self.workers[target_worker], req)
+
+    def slot_kv_balanced_scheduler(self, req: Req):
+        if self.maybe_external_dp_rank_routing(req):
+            return
+        inp_ids = getattr(req, "input_ids", None)
+        inp_emb = getattr(req, "input_embeds", None)
+        estimated_tokens = (
+            len(inp_ids)
+            if inp_ids is not None
+            else (len(inp_emb) if inp_emb is not None else 0)
+        )
+        target_worker = self.dp_budget.dispatch(
+            LoadBalanceMethod.SLOT_KV_BALANCED,
+            estimated_tokens=estimated_tokens,
+            active_workers=self._active_workers,
+            kv_high_watermark=envs.SGLANG_DP_LB_KV_HIGH_WATERMARK.get(),
         )
         sock_send(self.workers[target_worker], req)
 

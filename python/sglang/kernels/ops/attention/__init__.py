@@ -95,6 +95,17 @@ register_kernel(
 
 register_kernel(
     KernelSpec(
+        op="attention.qsa_direct_decode",
+        backend=KernelBackend.TRITON,
+        target="sglang.kernels.ops.attention.qsa_decode:direct_decode",
+        capabilities=frozenset(
+            {CapabilityRequirement.cuda(min_sm=(12, 0), max_sm=(12, 0))}
+        ),
+    )
+)
+
+register_kernel(
+    KernelSpec(
         op="attention.kda_qwen38_qsa_sm121",
         backend=KernelBackend.KDA,
         target=("sglang.kernels.kda_kernels.qwen38_qsa_sm121:qwen38_qsa_sm121"),

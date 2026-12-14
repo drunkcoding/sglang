@@ -1,0 +1,49 @@
+{
+  "candidate_id": "ep-latency-hiding-pingpong",
+  "run_id": "manual-sweep-20261214",
+  "round": 2,
+  "title": "Two-bucket ping-pong: all-reduce on a second CUDA stream overlapped with local-expert grouped GEMM",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "Gain over compute-then-commute serial: NCCL all-reduce 0%..21% per config (EP8), -2%..25% (EP4); IPC comm gives no extra gain. Far from the ideal max(C, X).",
+    "hypothesis": "Splitting tokens into two micro-buckets should hide the all-reduce behind expert compute.",
+    "benchmark": "Tb in {1,4,16,64,256,1024} per bucket, 8 iterations",
+    "accuracy": "compute is ragged_bmm/sm12x on fake weights; no accuracy check",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/eprank.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "Rank.overlap"
+      }
+    ],
+    "commands": [
+      {
+        "label": "rank",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]"
+        ]
+      },
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/roofline-baseline-20261214.json",
+    "state": "present",
+    "sha256": "abe1bf00aacb68cf7f53d33df876ef746417b8f24ba63b75d6c2fca9e570fd6e"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "candidate_id": "engram-numa-placement",
+  "run_id": "manual-sweep-20261214",
+  "round": 8,
+  "title": "Real engram lookup pattern: NUMA node of the host table vs HBM",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "Real engram lookup pattern: NUMA node of the host table makes no measurable difference (8192 tokens, per_rank: GPU0-3 local 0.93 ms vs cross 0.93 ms; GPU4-7 cross 0.93 vs local 0.93; shared the same). Host vs HBM: equal up to 512 tokens, 4.1x slower at 2048, 6.8x at 8192. Shared layout costs ~10x per_rank at 8192 tokens.",
+    "hypothesis": "If the per-layer host read penalty under 8-GPU load seen with bulk copies also applied to engram lookups, replicating or NUMA-binding the table would help.",
+    "benchmark": "one engram layer gather, 1..8192 tokens, 8 GPUs concurrently, median of 20",
+    "accuracy": "kernel is sglang's own engram_gather; payload all zeros so no numeric check (timing only)",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/eng.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "worker(): table mmap + MADV_HUGEPAGE + cudaHostRegister, random row ids, timing"
+      },
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/engram_gather.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "verbatim sglang kernel"
+      }
+    ],
+    "commands": [
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/engram-numa-20261214.json",
+    "state": "present",
+    "sha256": "12339d846176085196bd62f246a2bf4c097d1fe7eed46467a2b006739786784d"
+  }
+}

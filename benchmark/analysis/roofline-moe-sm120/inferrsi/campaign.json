@@ -1,0 +1,9 @@
+{
+  "campaign_id": "roofline-moe-142-sm120",
+  "synthetic": false,
+  "review_layout": "profile_first",
+  "backend": "cuda",
+  "noise": {
+    "band_pct": 5.0
+  }
+}

@@ -1,0 +1,43 @@
+{
+ "change_kind": "configuration",
+ "summary": "Latency 11.17 ms at T=1 for DSV4.1 (103% of roofline) but trailing experts return wrong rows (E>=16, T>=16); padding rows/indptr/scales to 8..128 does not fix it.",
+ "hypothesis": "Expected to be the SM120 fp8 grouped GEMM; turned out numerically unusable as called.",
+ "benchmark": "tokens-per-expert sweep T in {1..2048}, 22 points; metric = cold-L2 median latency of one expert-FFN layer; roofline = max(bytes/B, FLOPs/P) with B, P measured",
+ "accuracy": "INVALID: whole groups of rows wrong",
+ "code_locations": [
+  {
+   "path": "outputs/roofline-moe-142/kit/bench/roofbench/worker.py",
+   "line_start": 1,
+   "line_end": 1,
+   "note": "sm12x call"
+  },
+  {
+   "path": "outputs/roofline-moe-142/kit/bench/roofbench/rdiag.py",
+   "line_start": 1,
+   "line_end": 1,
+   "note": "part_a padding matrix"
+  }
+ ],
+ "commands": [
+  {
+   "label": "worker",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.worker",
+    "<model>",
+    "<dtype>",
+    "r0",
+    "c0"
+   ]
+  },
+  {
+   "label": "stage",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.sweep"
+   ]
+  }
+ ]
+}

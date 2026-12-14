@@ -1,0 +1,674 @@
+{
+ "schema": "qw-moe-backends/1",
+ "measured": "2026-12-14",
+ "shape": {
+  "E": 256,
+  "topk": 8,
+  "d": 2048,
+  "d_ff": 512,
+  "dtype": "bf16"
+ },
+ "software": {
+  "sglang": "1.0.0",
+  "flashinfer": "0.7.7",
+  "torch": "2.15.0+cu132",
+  "note": "sglang 1.0.0 python package in the venv without sgl-kernel: moe_sum_reduce uses sglang's Triton fallback, moe_align_block_size uses sglang's JIT CUDA kernel"
+ },
+ "dispatch_path": "unquantised bf16 MoE: MoeRunnerBackend.TRITON by default (quantization/unquant.py); flashinfer_cutlass only with --moe-runner-backend flashinfer_cutlass -> flashinfer.fused_moe.cutlass_fused_moe (SM120 module); min_latency_mode raises NotImplementedError on Blackwell",
+ "numerics_rel_vs_float_ref": {
+  "tp2_triton": {
+   "triton_vs_ref_gate_first": 0.00388,
+   "flashinfer_sglang_order": 0.81283,
+   "flashinfer_halves_swapped": 0.00287
+  },
+  "tp2_flashinfer": {
+   "triton_vs_ref_gate_first": 0.00388,
+   "flashinfer_sglang_order": 0.81283,
+   "flashinfer_halves_swapped": 0.00287
+  },
+  "tp2_flashinfer_minlat": {
+   "triton_vs_ref_gate_first": 0.00388,
+   "flashinfer_sglang_order": 0.81283,
+   "flashinfer_halves_swapped": 0.00287
+  },
+  "tp2_autotune": {
+   "triton_vs_ref_gate_first": 0.00388,
+   "flashinfer_sglang_order": 0.81283,
+   "flashinfer_halves_swapped": 0.00287
+  },
+  "tp4_triton": {
+   "triton_vs_ref_gate_first": 0.00394,
+   "flashinfer_sglang_order": 0.7943,
+   "flashinfer_halves_swapped": 0.00285
+  },
+  "tp4_flashinfer": {
+   "triton_vs_ref_gate_first": 0.00394,
+   "flashinfer_sglang_order": 0.7943,
+   "flashinfer_halves_swapped": 0.00285
+  },
+  "tp4_flashinfer_minlat": {
+   "triton_vs_ref_gate_first": 0.00394,
+   "flashinfer_sglang_order": 0.7943,
+   "flashinfer_halves_swapped": 0.00285
+  },
+  "tp4_autotune": {
+   "triton_vs_ref_gate_first": 0.00394,
+   "flashinfer_sglang_order": 0.7943,
+   "flashinfer_halves_swapped": 0.00285
+  }
+ },
+ "per_tp": {
+  "2": {
+   "rows": [
+    {
+     "num_tokens": 1,
+     "what": "B=1, no draft",
+     "triton_default_ms": 0.17242,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.12426,
+     "triton_tuned_ms": 0.17402,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 2,
+     "what": "B=1 x2 or B=2 no draft",
+     "triton_default_ms": 0.16493,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.15139,
+     "triton_tuned_ms": 0.17056,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 4,
+     "what": "B=1 x4 / B=2 x2 / B=4",
+     "triton_default_ms": 0.17898,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.17946,
+     "triton_tuned_ms": 0.18285,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 256,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 8,
+     "what": "B=2 x4 / B=4 x2 / B=8",
+     "triton_default_ms": 0.24768,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.26298,
+     "triton_tuned_ms": 0.24707,
+     "best_config": {
+      "BLOCK_SIZE_M": 32,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 32,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 16,
+     "what": "B=4 x4 / B=8 x2 / B=16",
+     "triton_default_ms": 0.36301,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.36925,
+     "triton_tuned_ms": 0.36461,
+     "best_config": {
+      "BLOCK_SIZE_M": 32,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 16,
+      "num_warps": 4,
+      "num_stages": 4
+     }
+    },
+    {
+     "num_tokens": 32,
+     "what": "B=8 x4 / B=16 x2 / B=32",
+     "triton_default_ms": 0.53901,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.57488,
+     "triton_tuned_ms": 0.53827,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 32,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 64,
+     "what": "B=16 x4 / B=32 x2 / B=64",
+     "triton_default_ms": 0.6807,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.69827,
+     "triton_tuned_ms": 0.68141,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 32,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 128,
+     "what": "B=32 x4 / B=64 x2 / B=128",
+     "triton_default_ms": 0.77242,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.80208,
+     "triton_tuned_ms": 0.77629,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 16,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 256,
+     "what": "B=64 x4 / B=128 x2 / B=256",
+     "triton_default_ms": 0.78518,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.81331,
+     "triton_tuned_ms": 0.78762,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 32,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 512,
+     "what": "B=128 x4 / B=256 x2",
+     "triton_default_ms": 1.02266,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 32,
+      "GROUP_SIZE_M": 8
+     },
+     "flashinfer_ms": 0.83789,
+     "triton_tuned_ms": 0.79722,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 128,
+      "GROUP_SIZE_M": 16,
+      "num_warps": 4,
+      "num_stages": 2
+     }
+    },
+    {
+     "num_tokens": 1024,
+     "what": "B=256 x4",
+     "triton_default_ms": 1.05274,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 32,
+      "GROUP_SIZE_M": 8
+     },
+     "flashinfer_ms": 0.89251,
+     "triton_tuned_ms": 0.82038,
+     "best_config": {
+      "BLOCK_SIZE_M": 32,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 128,
+      "GROUP_SIZE_M": 32,
+      "num_warps": 4,
+      "num_stages": 2
+     }
+    },
+    {
+     "num_tokens": 2048,
+     "what": "prefill chunk / large batch",
+     "triton_default_ms": 1.15597,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 32,
+      "GROUP_SIZE_M": 8
+     },
+     "flashinfer_ms": 1.02102,
+     "triton_tuned_ms": 0.91274,
+     "best_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 128,
+      "BLOCK_SIZE_K": 128,
+      "GROUP_SIZE_M": 1,
+      "num_warps": 8,
+      "num_stages": 2
+     }
+    },
+    {
+     "num_tokens": 4096,
+     "what": "prefill chunk",
+     "triton_default_ms": 1.34166,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 32,
+      "GROUP_SIZE_M": 8
+     },
+     "flashinfer_ms": 1.43059,
+     "triton_tuned_ms": 1.13901,
+     "best_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 128,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1,
+      "num_warps": 8,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 8192,
+     "what": "prefill chunk",
+     "triton_default_ms": 1.816,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 32,
+      "GROUP_SIZE_M": 8
+     },
+     "flashinfer_ms": 2.52941,
+     "triton_tuned_ms": 1.64525,
+     "best_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 128,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 16,
+      "num_warps": 8,
+      "num_stages": 3
+     }
+    }
+   ],
+   "mean_ratio_decode_M<=64": {
+    "flashinfer": 0.973,
+    "triton_tuned": 1.01
+   },
+   "mean_ratio_prefill_M>=2048": {
+    "flashinfer": 1.114,
+    "triton_tuned": 0.848
+   }
+  },
+  "4": {
+   "rows": [
+    {
+     "num_tokens": 1,
+     "what": "B=1, no draft",
+     "triton_default_ms": 0.17526,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.11117,
+     "triton_tuned_ms": 0.16835,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 2,
+     "what": "B=1 x2 or B=2 no draft",
+     "triton_default_ms": 0.17021,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.12314,
+     "triton_tuned_ms": 0.17261,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 4,
+     "what": "B=1 x4 / B=2 x2 / B=4",
+     "triton_default_ms": 0.16954,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.15296,
+     "triton_tuned_ms": 0.16698,
+     "best_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 128,
+      "GROUP_SIZE_M": 32,
+      "num_warps": 8,
+      "num_stages": 2
+     }
+    },
+    {
+     "num_tokens": 8,
+     "what": "B=2 x4 / B=4 x2 / B=8",
+     "triton_default_ms": 0.16906,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.17155,
+     "triton_tuned_ms": 0.17942,
+     "best_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 256,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 16,
+      "num_warps": 8,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 16,
+     "what": "B=4 x4 / B=8 x2 / B=16",
+     "triton_default_ms": 0.23139,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.22832,
+     "triton_tuned_ms": 0.2239,
+     "best_config": {
+      "BLOCK_SIZE_M": 32,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 16,
+      "num_warps": 4,
+      "num_stages": 4
+     }
+    },
+    {
+     "num_tokens": 32,
+     "what": "B=8 x4 / B=16 x2 / B=32",
+     "triton_default_ms": 0.31779,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.33155,
+     "triton_tuned_ms": 0.31434,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 32,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 64,
+     "what": "B=16 x4 / B=32 x2 / B=64",
+     "triton_default_ms": 0.38835,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.39568,
+     "triton_tuned_ms": 0.38534,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 32,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 128,
+     "what": "B=32 x4 / B=64 x2 / B=128",
+     "triton_default_ms": 0.43386,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.46752,
+     "triton_tuned_ms": 0.43366,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 256,
+     "what": "B=64 x4 / B=128 x2 / B=256",
+     "triton_default_ms": 0.44368,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 1
+     },
+     "flashinfer_ms": 0.47258,
+     "triton_tuned_ms": 0.43891,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 32,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 16,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 512,
+     "what": "B=128 x4 / B=256 x2",
+     "triton_default_ms": 0.5888,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 32,
+      "GROUP_SIZE_M": 8
+     },
+     "flashinfer_ms": 0.49258,
+     "triton_tuned_ms": 0.4552,
+     "best_config": {
+      "BLOCK_SIZE_M": 16,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 32,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 1024,
+     "what": "B=256 x4",
+     "triton_default_ms": 0.61312,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 32,
+      "GROUP_SIZE_M": 8
+     },
+     "flashinfer_ms": 0.53837,
+     "triton_tuned_ms": 0.47728,
+     "best_config": {
+      "BLOCK_SIZE_M": 32,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 16,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 2048,
+     "what": "prefill chunk / large batch",
+     "triton_default_ms": 0.66618,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 32,
+      "GROUP_SIZE_M": 8
+     },
+     "flashinfer_ms": 0.65549,
+     "triton_tuned_ms": 0.54765,
+     "best_config": {
+      "BLOCK_SIZE_M": 32,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 32,
+      "num_warps": 4,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 4096,
+     "what": "prefill chunk",
+     "triton_default_ms": 0.84064,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 32,
+      "GROUP_SIZE_M": 8
+     },
+     "flashinfer_ms": 0.99034,
+     "triton_tuned_ms": 0.73424,
+     "best_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 128,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 16,
+      "num_warps": 8,
+      "num_stages": 3
+     }
+    },
+    {
+     "num_tokens": 8192,
+     "what": "prefill chunk",
+     "triton_default_ms": 1.20954,
+     "triton_default_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 64,
+      "BLOCK_SIZE_K": 32,
+      "GROUP_SIZE_M": 8
+     },
+     "flashinfer_ms": 1.74029,
+     "triton_tuned_ms": 1.12451,
+     "best_config": {
+      "BLOCK_SIZE_M": 64,
+      "BLOCK_SIZE_N": 128,
+      "BLOCK_SIZE_K": 64,
+      "GROUP_SIZE_M": 16,
+      "num_warps": 8,
+      "num_stages": 3
+     }
+    }
+   ],
+   "mean_ratio_decode_M<=64": {
+    "flashinfer": 0.903,
+    "triton_tuned": 0.996
+   },
+   "mean_ratio_prefill_M>=2048": {
+    "flashinfer": 1.2,
+    "triton_tuned": 0.875
+   }
+  }
+ }
+}

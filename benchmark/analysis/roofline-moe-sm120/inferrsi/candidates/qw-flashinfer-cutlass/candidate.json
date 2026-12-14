@@ -1,0 +1,47 @@
+{
+  "candidate_id": "qw-flashinfer-cutlass",
+  "run_id": "manual-sweep-20261214",
+  "round": 4,
+  "title": "FlashInfer CUTLASS cutlass_fused_moe (SM120 module) via sglang's flashinfer_cutlass call",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "TP2 ms: M1 0.124, M8 0.263, M64 0.698, M512 0.838, M2048 1.021, M8192 2.529; mean ratio to baseline 0.97 (M<=64) / 1.11 (M>=2048). TP4: 0.90 / 1.20. min_latency_mode is not implemented on Blackwell.",
+    "hypothesis": "The CUTLASS fused MoE on SM120 could beat the untuned Triton kernel, especially for memory-bound decode sizes.",
+    "benchmark": "one Qwen4-35B-A3B MoE layer, bf16, TP2/TP4 (d_ff/tp), num_tokens 1..8192, cold-L2 median of 20",
+    "accuracy": "with sglang's weight order rel 0.813 (wrong: the kernel treats the second half of fc1 as gate); with the halves swapped rel 0.0029",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/qwworker.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "backend call sites and timing"
+      }
+    ],
+    "commands": [
+      {
+        "label": "worker",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]"
+        ]
+      },
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/qw-moe-backends-20261214.json",
+    "state": "present",
+    "sha256": "aa32ebdc0f5f85dfa4a65caf73dbf51f7c7375edcf220ceca3baf8205d13d4e1"
+  }
+}

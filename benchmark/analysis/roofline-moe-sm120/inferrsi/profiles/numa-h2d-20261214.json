@@ -1,0 +1,7 @@
+{
+ "schema": "numa-h2d/1",
+ "measured": "2026-12-14",
+ "host": "22.173.168.142, 2 NUMA nodes x ~1.19 TiB, GPU0-3 on node 0 / GPU4-7 on node 1, PCIe Gen5 x16 per GPU",
+ "method": "pinned host buffer first-touched on node N (verified via /proc/self/numa_maps), H2D copy, 16..4096 MiB, solo vs 8-GPU concurrent",
+ "raw": "outputs/roofline-moe-142/data_sweep/results/numa.json"
+}

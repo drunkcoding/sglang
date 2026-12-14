@@ -1,0 +1,11 @@
+{
+ "schema": "engram-numa/1",
+ "measured": "2026-12-14",
+ "pattern": "sglang engram_gather Triton kernel on pinned host table (UVA): 384,006,168 rows x (256 B fp8 + 8 B e8m0), 24 row ids per token per engram layer, 8 GPUs concurrently",
+ "layouts": {
+  "per_rank": "48,000,771-row shard per rank, only owned rows read (~3 per token)",
+  "shared": "full table per rank, all 24 rows read"
+ },
+ "verification": "per_rank shards: all 3,093,800 pages on the intended NUMA node, AnonHugePages covers the whole shard",
+ "raw": "outputs/roofline-moe-142/data_sweep/results/eng.json, eng2.json"
+}

@@ -1,0 +1,300 @@
+{
+ "tp": 4,
+ "backend": "flashinfer",
+ "sglang": "1.0.0",
+ "flashinfer": "0.7.7",
+ "torch": "2.15.0+cu132",
+ "weights": {
+  "w13": [
+   256,
+   256,
+   2048
+  ],
+  "w2": [
+   256,
+   2048,
+   128
+  ],
+  "topk": 8
+ },
+ "rows": [
+  {
+   "M": 1,
+   "what": "B=1, no draft",
+   "flops": 12582912,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.11117,
+    "ms_min": 0.10768,
+    "ms_p90": 0.13251
+   },
+   "TFLOPs": 0.1,
+   "GBps_weights": 3622.0
+  },
+  {
+   "M": 2,
+   "what": "B=1 x2 or B=2 no draft",
+   "flops": 25165824,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.12314,
+    "ms_min": 0.12048,
+    "ms_p90": 0.13213
+   },
+   "TFLOPs": 0.2,
+   "GBps_weights": 3269.9
+  },
+  {
+   "M": 4,
+   "what": "B=1 x4 / B=2 x2 / B=4",
+   "flops": 50331648,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.15296,
+    "ms_min": 0.14784,
+    "ms_p90": 0.16147
+   },
+   "TFLOPs": 0.3,
+   "GBps_weights": 2632.4
+  },
+  {
+   "M": 8,
+   "what": "B=2 x4 / B=4 x2 / B=8",
+   "flops": 100663296,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.17155,
+    "ms_min": 0.16842,
+    "ms_p90": 0.17882
+   },
+   "TFLOPs": 0.6,
+   "GBps_weights": 2347.1
+  },
+  {
+   "M": 16,
+   "what": "B=4 x4 / B=8 x2 / B=16",
+   "flops": 201326592,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.22832,
+    "ms_min": 0.22627,
+    "ms_p90": 0.2327
+   },
+   "TFLOPs": 0.9,
+   "GBps_weights": 1763.5
+  },
+  {
+   "M": 32,
+   "what": "B=8 x4 / B=16 x2 / B=32",
+   "flops": 402653184,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.33155,
+    "ms_min": 0.3265,
+    "ms_p90": 0.33894
+   },
+   "TFLOPs": 1.2,
+   "GBps_weights": 1214.5
+  },
+  {
+   "M": 64,
+   "what": "B=16 x4 / B=32 x2 / B=64",
+   "flops": 805306368,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.39568,
+    "ms_min": 0.3897,
+    "ms_p90": 0.40429
+   },
+   "TFLOPs": 2.0,
+   "GBps_weights": 1017.6
+  },
+  {
+   "M": 128,
+   "what": "B=32 x4 / B=64 x2 / B=128",
+   "flops": 1610612736,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.46752,
+    "ms_min": 0.46352,
+    "ms_p90": 0.47971
+   },
+   "TFLOPs": 3.4,
+   "GBps_weights": 861.3
+  },
+  {
+   "M": 256,
+   "what": "B=64 x4 / B=128 x2 / B=256",
+   "flops": 3221225472,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.47258,
+    "ms_min": 0.46736,
+    "ms_p90": 0.4809
+   },
+   "TFLOPs": 6.8,
+   "GBps_weights": 852.0
+  },
+  {
+   "M": 512,
+   "what": "B=128 x4 / B=256 x2",
+   "flops": 6442450944,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 32,
+    "GROUP_SIZE_M": 8
+   },
+   "cold": {
+    "ms_med": 0.49258,
+    "ms_min": 0.48678,
+    "ms_p90": 0.50016
+   },
+   "TFLOPs": 13.1,
+   "GBps_weights": 817.4
+  },
+  {
+   "M": 1024,
+   "what": "B=256 x4",
+   "flops": 12884901888,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 32,
+    "GROUP_SIZE_M": 8
+   },
+   "cold": {
+    "ms_med": 0.53837,
+    "ms_min": 0.53053,
+    "ms_p90": 0.54432
+   },
+   "TFLOPs": 23.9,
+   "GBps_weights": 747.9
+  },
+  {
+   "M": 2048,
+   "what": "prefill chunk / large batch",
+   "flops": 25769803776,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 32,
+    "GROUP_SIZE_M": 8
+   },
+   "cold": {
+    "ms_med": 0.65549,
+    "ms_min": 0.64429,
+    "ms_p90": 0.66083
+   },
+   "TFLOPs": 39.3,
+   "GBps_weights": 614.3
+  },
+  {
+   "M": 4096,
+   "what": "prefill chunk",
+   "flops": 51539607552,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 32,
+    "GROUP_SIZE_M": 8
+   },
+   "cold": {
+    "ms_med": 0.99034,
+    "ms_min": 0.98768,
+    "ms_p90": 0.99725
+   },
+   "TFLOPs": 52.0,
+   "GBps_weights": 406.6
+  },
+  {
+   "M": 8192,
+   "what": "prefill chunk",
+   "flops": 103079215104,
+   "weight_bytes": 402653184,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 32,
+    "GROUP_SIZE_M": 8
+   },
+   "cold": {
+    "ms_med": 1.74029,
+    "ms_min": 1.73462,
+    "ms_p90": 1.74973
+   },
+   "TFLOPs": 59.2,
+   "GBps_weights": 231.4
+  }
+ ],
+ "notes": {
+  "try_get_optimal_moe_config_sig": "(w1_shape: 'Tuple[int, ...]', w2_shape: 'Tuple[int, ...]', top_k: 'int', dtype: 'Optional[str]', M: 'int', is_marlin: 'bool' = False, block_shape: 'Optional[List[int]]' = None, per_channel_quant: 'bool' = False, return_down_config: 'bool' = False)"
+ },
+ "context": {
+  "moe_align": "sglang JIT CUDA kernel (sglang.kernels.ops.moe.moe_align)",
+  "server_args": "published"
+ },
+ "numerics": {
+  "triton_vs_ref_gate_first": 0.00394,
+  "flashinfer_sglang_order": 0.7943,
+  "flashinfer_halves_swapped": 0.00285
+ }
+}

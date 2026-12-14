@@ -1,0 +1,37 @@
+{
+ "change_kind": "configuration",
+ "summary": "Gain over compute-then-commute serial: NCCL all-reduce 0%..21% per config (EP8), -2%..25% (EP4); IPC comm gives no extra gain. Far from the ideal max(C, X).",
+ "hypothesis": "Splitting tokens into two micro-buckets should hide the all-reduce behind expert compute.",
+ "benchmark": "Tb in {1,4,16,64,256,1024} per bucket, 8 iterations",
+ "accuracy": "compute is ragged_bmm/sm12x on fake weights; no accuracy check",
+ "code_locations": [
+  {
+   "path": "outputs/roofline-moe-142/kit/bench/roofbench/eprank.py",
+   "line_start": 1,
+   "line_end": 1,
+   "note": "Rank.overlap"
+  }
+ ],
+ "commands": [
+  {
+   "label": "rank",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.eprank",
+    "<world>",
+    "<rank>",
+    "<port>",
+    "<out.json>"
+   ]
+  },
+  {
+   "label": "stage",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.ep"
+   ]
+  }
+ ]
+}

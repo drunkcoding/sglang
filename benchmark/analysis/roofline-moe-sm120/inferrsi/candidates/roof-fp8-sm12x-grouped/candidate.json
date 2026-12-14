@@ -1,0 +1,55 @@
+{
+  "candidate_id": "roof-fp8-sm12x-grouped",
+  "run_id": "manual-sweep-20261214",
+  "round": 1,
+  "title": "FlashInfer cute_dsl_sm12x_moe_gemm_fp8 (INVALID numerically; latency only)",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "Latency 11.17 ms at T=1 for DSV4.1 (103% of roofline) but trailing experts return wrong rows (E>=16, T>=16); padding rows/indptr/scales to 8..128 does not fix it.",
+    "hypothesis": "Expected to be the SM120 fp8 grouped GEMM; turned out numerically unusable as called.",
+    "benchmark": "tokens-per-expert sweep T in {1..2048}, 22 points; metric = cold-L2 median latency of one expert-FFN layer; roofline = max(bytes/B, FLOPs/P) with B, P measured",
+    "accuracy": "INVALID: whole groups of rows wrong",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/worker.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "sm12x call"
+      },
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/rdiag.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "part_a padding matrix"
+      }
+    ],
+    "commands": [
+      {
+        "label": "worker",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]"
+        ]
+      },
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/roofline-baseline-20261214.json",
+    "state": "present",
+    "sha256": "abe1bf00aacb68cf7f53d33df876ef746417b8f24ba63b75d6c2fca9e570fd6e"
+  }
+}

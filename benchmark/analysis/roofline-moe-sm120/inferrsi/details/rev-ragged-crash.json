@@ -1,0 +1,25 @@
+{
+ "change_kind": "configuration",
+ "summary": "22 plain calls over the T grid in one process complete; the first-pass crash (serial process with timing loops) did not recur. Cause not identified.",
+ "hypothesis": "A single-process sequence would reproduce the crash.",
+ "benchmark": "one call per T",
+ "accuracy": "n/a",
+ "code_locations": [
+  {
+   "path": "outputs/roofline-moe-142/kit/bench/roofbench/rdiag.py",
+   "line_start": 1,
+   "line_end": 1,
+   "note": "part_d"
+  }
+ ],
+ "commands": [
+  {
+   "label": "stage",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.rdiag"
+   ]
+  }
+ ]
+}

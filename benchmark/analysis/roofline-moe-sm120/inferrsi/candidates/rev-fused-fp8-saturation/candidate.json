@@ -1,0 +1,37 @@
+{
+  "candidate_id": "rev-fused-fp8-saturation",
+  "run_id": "manual-sweep-20261214",
+  "round": 3,
+  "title": "Revisit: fused MoE fp8 mismatch is fc2-input saturation of the test data",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "With weight scale 0.5 the fc2 input reaches 3894 (> 448) and the kernel differs by 0.44 from the unquantised reference; at scale <=0.1 the difference vs an e4m3-quantised reference is 0.0138.",
+    "hypothesis": "Hypothesis: per-tensor scale 1.0 saturates the e4m3 fc2 input on large-magnitude fake data.",
+    "benchmark": "T=16, 128 sampled tokens",
+    "accuracy": "rel 0.014",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/rdiag2.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "part_b"
+      }
+    ],
+    "commands": [
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/roofline-baseline-20261214.json",
+    "state": "present",
+    "sha256": "abe1bf00aacb68cf7f53d33df876ef746417b8f24ba63b75d6c2fca9e570fd6e"
+  }
+}

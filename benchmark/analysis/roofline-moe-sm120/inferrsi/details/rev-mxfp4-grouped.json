@@ -1,0 +1,25 @@
+{
+ "change_kind": "configuration",
+ "summary": "DeepSeek-V4.1-Flash routed experts are FP4 (I8 packed) + E8M0 per 32. group_gemm_mxfp4_nt_groupwise / ..._mxfp8_mxfp4 on SM120: best rel 0.33 (T>=128), NaN at T=8. Only a derived floor is reported: 7.0 GB/layer -> 5.9 ms at T=1.",
+ "hypothesis": "The SM120 MXFP4 grouped kernel should evaluate the native weights.",
+ "benchmark": "T in {128,256,512}, E=4",
+ "accuracy": "INVALID",
+ "code_locations": [
+  {
+   "path": "outputs/roofline-moe-142/kit/bench/roofbench/rdiag3.py",
+   "line_start": 1,
+   "line_end": 1,
+   "note": "MXFP4 validity"
+  }
+ ],
+ "commands": [
+  {
+   "label": "stage",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.rdiag3"
+   ]
+  }
+ ]
+}

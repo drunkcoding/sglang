@@ -1,0 +1,47 @@
+{
+  "candidate_id": "qw-triton-baseline",
+  "run_id": "manual-sweep-20261214",
+  "round": 4,
+  "title": "Baseline: sglang Triton fused MoE with the default (untuned) config",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "TP2 ms: M1 0.172, M8 0.248, M64 0.681, M512 1.023, M2048 1.156, M8192 1.816. TP4 ms: M1 0.175, M8 0.169, M64 0.388, M512 0.589, M2048 0.666, M8192 1.210. No tuned config file exists for E=256 on this GPU, so sglang falls back to its default config (BLOCK 16x32x64 for small M, 64x64x32 for large M).",
+    "hypothesis": "The default config is not tuned for SM120 or for this expert count, so decode-size tokens leave bandwidth on the table.",
+    "benchmark": "one Qwen4-35B-A3B MoE layer, bf16, TP2/TP4 (d_ff/tp), num_tokens 1..8192, cold-L2 median of 20",
+    "accuracy": "rel 0.0039 vs float reference (gate = first half of w13)",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/qwworker.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "backend call sites and timing"
+      }
+    ],
+    "commands": [
+      {
+        "label": "worker",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]"
+        ]
+      },
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/qw-moe-backends-20261214.json",
+    "state": "present",
+    "sha256": "aa32ebdc0f5f85dfa4a65caf73dbf51f7c7375edcf220ceca3baf8205d13d4e1"
+  }
+}

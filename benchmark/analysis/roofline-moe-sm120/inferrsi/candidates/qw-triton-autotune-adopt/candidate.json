@@ -1,0 +1,37 @@
+{
+  "candidate_id": "qw-triton-autotune-adopt",
+  "run_id": "manual-sweep-20261214",
+  "round": 6,
+  "title": "Round 6: adopt per-num_tokens Triton autotune",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "Per-num_tokens Triton autotune (432 configs): no change for M<=256 (weight/launch bound, within 3%), 0.78x (TP2) / 0.79x (TP4) of the baseline at 512<=M<=2048, 0.88x / 0.90x at M>=4096; best at every M>=512 among the three backends.",
+    "hypothesis": "Tuning the Triton configs per num_tokens recovers the prefill/large-batch gap without changing kernels or weight layouts.",
+    "benchmark": "same single-layer runs",
+    "accuracy": "same Triton kernels as the baseline (rel 0.004)",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/qwworker.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "search_space() and the autotune loop with sglang override_config"
+      }
+    ],
+    "commands": [
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/qw-moe-backends-20261214.json",
+    "state": "present",
+    "sha256": "aa32ebdc0f5f85dfa4a65caf73dbf51f7c7375edcf220ceca3baf8205d13d4e1"
+  }
+}

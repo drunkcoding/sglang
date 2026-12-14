@@ -1,0 +1,300 @@
+{
+ "tp": 2,
+ "backend": "flashinfer",
+ "sglang": "1.0.0",
+ "flashinfer": "0.7.7",
+ "torch": "2.15.0+cu132",
+ "weights": {
+  "w13": [
+   256,
+   512,
+   2048
+  ],
+  "w2": [
+   256,
+   2048,
+   256
+  ],
+  "topk": 8
+ },
+ "rows": [
+  {
+   "M": 1,
+   "what": "B=1, no draft",
+   "flops": 25165824,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.12426,
+    "ms_min": 0.1216,
+    "ms_p90": 0.14416
+   },
+   "TFLOPs": 0.2,
+   "GBps_weights": 6480.8
+  },
+  {
+   "M": 2,
+   "what": "B=1 x2 or B=2 no draft",
+   "flops": 50331648,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.15139,
+    "ms_min": 0.14688,
+    "ms_p90": 0.16451
+   },
+   "TFLOPs": 0.3,
+   "GBps_weights": 5319.4
+  },
+  {
+   "M": 4,
+   "what": "B=1 x4 / B=2 x2 / B=4",
+   "flops": 100663296,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.17946,
+    "ms_min": 0.17366,
+    "ms_p90": 0.19331
+   },
+   "TFLOPs": 0.6,
+   "GBps_weights": 4487.4
+  },
+  {
+   "M": 8,
+   "what": "B=2 x4 / B=4 x2 / B=8",
+   "flops": 201326592,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.26298,
+    "ms_min": 0.25542,
+    "ms_p90": 0.27581
+   },
+   "TFLOPs": 0.8,
+   "GBps_weights": 3062.2
+  },
+  {
+   "M": 16,
+   "what": "B=4 x4 / B=8 x2 / B=16",
+   "flops": 402653184,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.36925,
+    "ms_min": 0.36506,
+    "ms_p90": 0.3879
+   },
+   "TFLOPs": 1.1,
+   "GBps_weights": 2180.9
+  },
+  {
+   "M": 32,
+   "what": "B=8 x4 / B=16 x2 / B=32",
+   "flops": 805306368,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.57488,
+    "ms_min": 0.5657,
+    "ms_p90": 0.58358
+   },
+   "TFLOPs": 1.4,
+   "GBps_weights": 1400.8
+  },
+  {
+   "M": 64,
+   "what": "B=16 x4 / B=32 x2 / B=64",
+   "flops": 1610612736,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.69827,
+    "ms_min": 0.69123,
+    "ms_p90": 0.71386
+   },
+   "TFLOPs": 2.3,
+   "GBps_weights": 1153.3
+  },
+  {
+   "M": 128,
+   "what": "B=32 x4 / B=64 x2 / B=128",
+   "flops": 3221225472,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.80208,
+    "ms_min": 0.79584,
+    "ms_p90": 0.82266
+   },
+   "TFLOPs": 4.0,
+   "GBps_weights": 1004.0
+  },
+  {
+   "M": 256,
+   "what": "B=64 x4 / B=128 x2 / B=256",
+   "flops": 6442450944,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 1
+   },
+   "cold": {
+    "ms_med": 0.81331,
+    "ms_min": 0.80909,
+    "ms_p90": 0.83267
+   },
+   "TFLOPs": 7.9,
+   "GBps_weights": 990.2
+  },
+  {
+   "M": 512,
+   "what": "B=128 x4 / B=256 x2",
+   "flops": 12884901888,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 32,
+    "GROUP_SIZE_M": 8
+   },
+   "cold": {
+    "ms_med": 0.83789,
+    "ms_min": 0.83446,
+    "ms_p90": 0.84582
+   },
+   "TFLOPs": 15.4,
+   "GBps_weights": 961.1
+  },
+  {
+   "M": 1024,
+   "what": "B=256 x4",
+   "flops": 25769803776,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 32,
+    "GROUP_SIZE_M": 8
+   },
+   "cold": {
+    "ms_med": 0.89251,
+    "ms_min": 0.88176,
+    "ms_p90": 0.90112
+   },
+   "TFLOPs": 28.9,
+   "GBps_weights": 902.3
+  },
+  {
+   "M": 2048,
+   "what": "prefill chunk / large batch",
+   "flops": 51539607552,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 32,
+    "GROUP_SIZE_M": 8
+   },
+   "cold": {
+    "ms_med": 1.02102,
+    "ms_min": 1.01702,
+    "ms_p90": 1.02685
+   },
+   "TFLOPs": 50.5,
+   "GBps_weights": 788.7
+  },
+  {
+   "M": 4096,
+   "what": "prefill chunk",
+   "flops": 103079215104,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 32,
+    "GROUP_SIZE_M": 8
+   },
+   "cold": {
+    "ms_med": 1.43059,
+    "ms_min": 1.42627,
+    "ms_p90": 1.43667
+   },
+   "TFLOPs": 72.1,
+   "GBps_weights": 562.9
+  },
+  {
+   "M": 8192,
+   "what": "prefill chunk",
+   "flops": 206158430208,
+   "weight_bytes": 805306368,
+   "sglang_default_config": {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 64,
+    "BLOCK_SIZE_K": 32,
+    "GROUP_SIZE_M": 8
+   },
+   "cold": {
+    "ms_med": 2.52941,
+    "ms_min": 2.52362,
+    "ms_p90": 2.53696
+   },
+   "TFLOPs": 81.5,
+   "GBps_weights": 318.4
+  }
+ ],
+ "notes": {
+  "try_get_optimal_moe_config_sig": "(w1_shape: 'Tuple[int, ...]', w2_shape: 'Tuple[int, ...]', top_k: 'int', dtype: 'Optional[str]', M: 'int', is_marlin: 'bool' = False, block_shape: 'Optional[List[int]]' = None, per_channel_quant: 'bool' = False, return_down_config: 'bool' = False)"
+ },
+ "context": {
+  "moe_align": "sglang JIT CUDA kernel (sglang.kernels.ops.moe.moe_align)",
+  "server_args": "published"
+ },
+ "numerics": {
+  "triton_vs_ref_gate_first": 0.00388,
+  "flashinfer_sglang_order": 0.81283,
+  "flashinfer_halves_swapped": 0.00287
+ }
+}

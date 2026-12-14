@@ -1,0 +1,249 @@
+{
+ "include_dirs": [
+  "/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/nvidia/cu13/include",
+  "/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/nvidia/nvshmem/include",
+  "/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/nvidia/nccl/include",
+  "/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/nvidia/cudnn/include",
+  "/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/nvidia/cusparselt/include"
+ ],
+ "nvidia_pkgs": [
+  "cu13",
+  "cudnn",
+  "cusparselt",
+  "nccl",
+  "nvshmem"
+ ],
+ "jit_smoke": {
+  "ok": true
+ },
+ "helper_sources": {
+  "jit.env.CUDA_HOME": "None",
+  "sm12x._check_a_scale_granularity": "def _check_a_scale_granularity(a_scale, k: int) -> None:\n    want = ceil_div(k, GRAN_K)\n    got = int(a_scale.shape[0])\n    if got != want:\n        raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")\n",
+  "sm12x._check_b_scale_granularity": "def _check_b_scale_granularity(b_scale, k: int) -> None:\n    want = ceil_div(k, GRAN_K)\n    got = int(b_scale.shape[1])\n    if got != want:\n        raise ValueError(f\"b_scale K extent {got} != {want} implied by k={k}\")\n",
+  "sm12x._op": "@functools.lru_cache(maxsize=None)\ndef _op(\n    n: int, k: int, tile, out_dtype, epi=None, enable_pdl=False\n) -> CuteDslSm120GroupedFp8Op:\n    return CuteDslSm120GroupedFp8Op(\n        n=n, k=k, tile=tile, out_dtype=out_dtype, epi=epi, enable_pdl=enable_pdl\n    )\n",
+  "sm12x.make_args": "def make_args(a_q, a_scale, b_q, b_scale, out, m_indptr, epi_cfg, tile):\n    sf = lambda t: from_dlpack(t.contiguous(), assumed_align=16).mark_layout_dynamic()\n    epi_cfg.check_output(tile, out)\n    if epi_cfg.STORE_BITS == 128:\n        out_arg = (\n            from_dlpack(out, assumed_align=epi_cfg.store_bytes)\n            .mark_layout_dynamic(leading_dim=1)\n            .mark_compact_shape_dynamic(\n                mode=1, stride_order=(0, 1), divisibility=epi_cfg.store_elements\n            )\n        )\n    else:\n        out_arg = from_dlpack(out).mark_layout_dynamic()\n    return (\n        from_dlpack(a_q).mark_layout_dynamic(),\n        from_dlpack(b_q).mark_layout_dynamic(),\n        sf(a_scale),\n        sf(b_scale),\n        out_arg,\n        from_dlpack(m_indptr).mark_layout_dynamic(),\n        _stream(),\n    )\n",
+  "sm12x.select_tile": "def select_tile(*, total_rows: int, n: int, k: int, num_experts: int, num_sms: int):\n    m_per_expert = total_rows // num_experts if num_experts > 0 else 0\n    by_bm = dict(CuteDslSm120GroupedFp8Op.TILES)\n    smallest = min(by_bm)\n\n    def tile_count(bm: int, bn: int) -> int:\n        return num_experts * ceil_div(m_per_expert, bm) * ceil_div(n, bn)\n\n    if n % 128 == 0 and (\n        m_per_expert <= 8\n        or (tile_count(32, 128) < num_sms // 2 and tile_count(8, 128) <= num_sms)\n    ):\n        bm = smallest\n    elif m_per_expert <= 32:\n        bm = 32\n    elif k <= 2048:\n        bm = 64 if m_per_expert < 192 else 128\n    else:\n        bm = select_plain_bm_64_or_128(m_per_expert, n, num_experts, num_sms)\n    bm = max(bm, smallest)\n    return (bm, by_bm[bm], GRAN_K)\n"
+ },
+ "jit_env_after": {
+  "Any": "typing.Any",
+  "FrozenSet": "typing.FrozenSet",
+  "Mapping": "typing.Mapping",
+  "Optional": "typing.Optional",
+  "Tuple": "typing.Tuple",
+  "CompilationContext": "<class 'flashinfer.compilation_context.CompilationContext'>",
+  "flashinfer_version": "0.7.7",
+  "logger": "<Logger flashinfer.jit (WARNING)>",
+  "FLASHINFER_BASE_DIR": "/data/home/leyangxue",
+  "FLASHINFER_CACHE_DIR": "/data/home/leyangxue/.cache/flashinfer",
+  "FLASHINFER_CUBIN_DIR": "/data/home/leyangxue/.cache/flashinfer/cubins",
+  "AOTProvider": "<class 'flashinfer.jit.env.AOTProvider'>",
+  "AOTArtifact": "<class 'flashinfer.jit.env.AOTArtifact'>",
+  "FLASHINFER_AOT_DIR": "/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data/aot",
+  "FLASHINFER_AOT_PROVIDERS": "()",
+  "FLASHINFER_AOT_DIRS": "(PosixPath('/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data/aot'),)",
+  "FLASHINFER_WORKSPACE_DIR": "/data/home/leyangxue/.cache/flashinfer/0.7.7/120f",
+  "FLASHINFER_JIT_DIR": "/data/home/leyangxue/.cache/flashinfer/0.7.7/120f/cached_ops",
+  "FLASHINFER_GEN_SRC_DIR": "/data/home/leyangxue/.cache/flashinfer/0.7.7/120f/generated",
+  "FLASHINFER_DATA": "/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data",
+  "FLASHINFER_INCLUDE_DIR": "/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data/include",
+  "FLASHINFER_CSRC_DIR": "/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data/csrc",
+  "CUTLASS_INCLUDE_DIRS": "[PosixPath('/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data/cutlass/include'), PosixPath('/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data/",
+  "SPDLOG_INCLUDE_DIR": "/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data/spdlog/include",
+  "CCCL_INCLUDE_DIRS": "[PosixPath('/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data/cccl/cub'), PosixPath('/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data/cccl/li"
+ },
+ "ragged_bmm_tb1": {
+  "ok": true,
+  "shape": [
+   384,
+   1024
+  ],
+  "rel_err": 0.0,
+  "sec": 0.6
+ },
+ "ragged_bmm_bT_tb1": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"incompatible dimensions: K ({K}) must match K_B ({K_B})\")",
+   "ValueError: incompatible dimensions: K (2048) must match K_B (1024)"
+  ],
+  "tail": "^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/utils.py\", line 1784, in wrapper\n    return func(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 2088, in ragged_bmm\n    return _ragged_bmm_cutile(\n           ^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/kernels/cutile/ragged_bmm_cutile.py\", line 746, in ragged_bmm\n    raise ValueError(f\"incompatible dimensions: K ({K}) must match K_B ({K_B})\")\nValueError: incompatible dimensions: K (2048) must match K_B (1024)\n",
+  "sec": 0.0
+ },
+ "ragged_bmm_tb0": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"incompatible dimensions: K ({K}) must match K_B ({K_B})\")",
+   "ValueError: incompatible dimensions: K (2048) must match K_B (1024)"
+  ],
+  "tail": "^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/utils.py\", line 1784, in wrapper\n    return func(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 2088, in ragged_bmm\n    return _ragged_bmm_cutile(\n           ^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/kernels/cutile/ragged_bmm_cutile.py\", line 746, in ragged_bmm\n    raise ValueError(f\"incompatible dimensions: K ({K}) must match K_B ({K_B})\")\nValueError: incompatible dimensions: K (2048) must match K_B (1024)\n",
+  "sec": 0.0
+ },
+ "ragged_bmm_bT_tb0": {
+  "ok": true,
+  "shape": [
+   384,
+   1024
+  ],
+  "rel_err": 0.0,
+  "sec": 0.2
+ },
+ "masked_bmm_tb1": {
+  "ok": true,
+  "shape": [
+   4,
+   96,
+   1024
+  ],
+  "rel_err": 0.0,
+  "sec": 0.9
+ },
+ "masked_bmm_bT_tb1": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"incompatible dimensions: K_A ({K_A}) must match K_B ({K_B})\")",
+   "ValueError: incompatible dimensions: K_A (2048) must match K_B (1024)"
+  ],
+  "tail": "11/site-packages/flashinfer/utils.py\", line 1784, in wrapper\n    return func(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 1931, in masked_bmm\n    c = _masked_bmm_cutile(a, b, masked_m, transpose_a, transpose_b)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/kernels/cutile/masked_bmm_cutile.py\", line 399, in masked_bmm\n    raise ValueError(f\"incompatible dimensions: K_A ({K_A}) must match K_B ({K_B})\")\nValueError: incompatible dimensions: K_A (2048) must match K_B (1024)\n",
+  "sec": 0.0
+ },
+ "masked_bmm_tb0": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"incompatible dimensions: K_A ({K_A}) must match K_B ({K_B})\")",
+   "ValueError: incompatible dimensions: K_A (2048) must match K_B (1024)"
+  ],
+  "tail": "11/site-packages/flashinfer/utils.py\", line 1784, in wrapper\n    return func(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 1931, in masked_bmm\n    c = _masked_bmm_cutile(a, b, masked_m, transpose_a, transpose_b)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/kernels/cutile/masked_bmm_cutile.py\", line 399, in masked_bmm\n    raise ValueError(f\"incompatible dimensions: K_A ({K_A}) must match K_B ({K_B})\")\nValueError: incompatible dimensions: K_A (2048) must match K_B (1024)\n",
+  "sec": 0.0
+ },
+ "masked_bmm_bT_tb0": {
+  "ok": true,
+  "shape": [
+   4,
+   96,
+   1024
+  ],
+  "rel_err": 0.0,
+  "sec": 0.8
+ },
+ "bmm_bf16_bT": {
+  "ok": true,
+  "shape": [
+   4,
+   96,
+   1024
+  ],
+  "rel_err": 0.0,
+  "sec": 0.2
+ },
+ "bmm_bf16_b": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"K dim mismatch: A.shape[2]={K}, B.shape[1]={Kb}\")",
+   "ValueError: K dim mismatch: A.shape[2]=2048, B.shape[1]=1024"
+  ],
+  "tail": "^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/api_logging.py\", line 2379, in _auto_dump_wrapper\n    return _inner(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 1841, in bmm_bf16\n    return bmm_bf16_cutile(A, B, out)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/kernels/cutile/bmm_bf16_cutile.py\", line 444, in bmm_bf16_cutile\n    raise ValueError(f\"K dim mismatch: A.shape[2]={K}, B.shape[1]={Kb}\")\nValueError: K dim mismatch: A.shape[2]=2048, B.shape[1]=1024\n",
+  "sec": 0.0
+ },
+ "sm12x_amn_bnk": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")",
+   "ValueError: a_scale K extent 384 != 16 implied by k=2048"
+  ],
+  "tail": "s, b8, b_s, indptr, tune=False), ref8)\n                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 237, in cute_dsl_sm12x_moe_gemm_fp8\n    _check_a_scale_granularity(a_scale, k)\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 214, in _check_a_scale_granularity\n    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")\nValueError: a_scale K extent 384 != 16 implied by k=2048\n",
+  "sec": 0.0
+ },
+ "sm12x_amn_bkn": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")",
+   "ValueError: a_scale K extent 384 != 16 implied by k=2048"
+  ],
+  "tail": "s, b8, b_s, indptr, tune=False), ref8)\n                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 237, in cute_dsl_sm12x_moe_gemm_fp8\n    _check_a_scale_granularity(a_scale, k)\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 214, in _check_a_scale_granularity\n    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")\nValueError: a_scale K extent 384 != 16 implied by k=2048\n",
+  "sec": 0.0
+ },
+ "sm12x_akm_bnk": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"b_scale K extent {got} != {want} implied by k={k}\")",
+   "ValueError: b_scale K extent 8 != 16 implied by k=2048"
+  ],
+  "tail": "a_s, b8, b_s, indptr, tune=False), ref8)\n                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 238, in cute_dsl_sm12x_moe_gemm_fp8\n    _check_b_scale_granularity(b_scale, k)\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 221, in _check_b_scale_granularity\n    raise ValueError(f\"b_scale K extent {got} != {want} implied by k={k}\")\nValueError: b_scale K extent 8 != 16 implied by k=2048\n",
+  "sec": 0.0
+ },
+ "sm12x_akm_bkn": {
+  "ok": true,
+  "shape": [
+   384,
+   1024
+  ],
+  "rel_err": 0.14276,
+  "sec": 0.7
+ },
+ "sm12x_akmT_bnk": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"b_scale K extent {got} != {want} implied by k={k}\")",
+   "ValueError: b_scale K extent 8 != 16 implied by k=2048"
+  ],
+  "tail": "a_s, b8, b_s, indptr, tune=False), ref8)\n                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 238, in cute_dsl_sm12x_moe_gemm_fp8\n    _check_b_scale_granularity(b_scale, k)\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 221, in _check_b_scale_granularity\n    raise ValueError(f\"b_scale K extent {got} != {want} implied by k={k}\")\nValueError: b_scale K extent 8 != 16 implied by k=2048\n",
+  "sec": 0.0
+ },
+ "sm12x_akmT_bkn": {
+  "ok": true,
+  "shape": [
+   384,
+   1024
+  ],
+  "rel_err": 0.14276,
+  "sec": 0.0
+ },
+ "sm12x_amnT_bnk": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")",
+   "ValueError: a_scale K extent 384 != 16 implied by k=2048"
+  ],
+  "tail": "s, b8, b_s, indptr, tune=False), ref8)\n                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 237, in cute_dsl_sm12x_moe_gemm_fp8\n    _check_a_scale_granularity(a_scale, k)\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 214, in _check_a_scale_granularity\n    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")\nValueError: a_scale K extent 384 != 16 implied by k=2048\n",
+  "sec": 0.0
+ },
+ "sm12x_amnT_bkn": {
+  "ok": false,
+  "err": [
+   "    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")",
+   "ValueError: a_scale K extent 384 != 16 implied by k=2048"
+  ],
+  "tail": "s, b8, b_s, indptr, tune=False), ref8)\n                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 237, in cute_dsl_sm12x_moe_gemm_fp8\n    _check_a_scale_granularity(a_scale, k)\n  File \"/data/home/leyangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_fp8_gemm.py\", line 214, in _check_a_scale_granularity\n    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")\nValueError: a_scale K extent 384 != 16 implied by k=2048\n",
+  "sec": 0.0
+ },
+ "sm12x_diag_exact": {
+  "rel": 0.145032,
+  "row_max": 1.0,
+  "row_median": 0.0017856766935437918,
+  "row_min_out_norm": 2238.184326171875
+ },
+ "sm12x_diag_randn": {
+  "row_max": 1.0,
+  "row_median": 0.001651162514463067,
+  "rel": 0.14276
+ },
+ "sm12x_diag_ones": {
+  "expect": 2048,
+  "min": 0.0,
+  "max": 2048.0
+ },
+ "cutlass_fused_moe_bf16": {
+  "ok": true,
+  "shape": null,
+  "rel_err": "second call failed",
+  "sec": 237.0
+ },
+ "cutlass_fused_moe_fp8": {
+  "ok": false,
+  "err": [
+   "RuntimeError: Check failed: fc1_dequant.ndim() == 1 (0 vs. 1) : fc1_dequant must be a 1D tensor"
+  ],
+  "tail": ", long, long, bool, bool, tvm::ffi::Optional<tvm::ffi::Array<long, void>, void>, bool, tensorrt_llm::kernels::cutlass_kernels::ActivationType, tvm::ffi::Optional<tvm::ffi::TensorView, void>, long)\n  File \"/data/home/leyangxue/roof142/venv/lib/python3.11/site-packages/flashinfer/data/csrc/fused_moe/cutlass_backend/flashinfer_cutlass_fused_moe_binding.cu\", line 1283, in tensorrt_llm::kernels::cutlass_kernels::QuantParams FusedMoeRunner::getQuantParams(int64_t, int64_t, int64_t, tvm::ffi::Optional<tvm::ffi::Array<tvm::ffi::Tensor> >, ActivationType, int64_t) const\n    CHECK_DIM(1, fc1_dequant);\n    \nRuntimeError: Check failed: fc1_dequant.ndim() == 1 (0 vs. 1) : fc1_dequant must be a 1D tensor\n",
+  "sec": 1.1
+ }
+}

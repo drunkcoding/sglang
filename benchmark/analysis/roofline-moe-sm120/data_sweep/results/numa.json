@@ -1,0 +1,1659 @@
+{
+ "facts": {
+  "topo": "\t\u001b[4mGPU0\tGPU1\tGPU2\tGPU3\tGPU4\tGPU5\tGPU6\tGPU7\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\u001b[0m\nGPU0\t X \tNODE\tNODE\tNODE\tSYS\tSYS\tSYS\tSYS\t0-191,384-575\t0\t\tN/A\nGPU1\tNODE\t X \tNODE\tNODE\tSYS\tSYS\tSYS\tSYS\t0-191,384-575\t0\t\tN/A\nGPU2\tNODE\tNODE\t X \tNODE\tSYS\tSYS\tSYS\tSYS\t0-191,384-575\t0\t\tN/A\nGPU3\tNODE\tNODE\tNODE\t X \tSYS\tSYS\tSYS\tSYS\t0-191,384-575\t0\t\tN/A\nGPU4\tSYS\tSYS\tSYS\tSYS\t X \tNODE\tNODE\tNODE\t192-383,576-767\t1\t\tN/A\nGPU5\tSYS\tSYS\tSYS\tSYS\tNODE\t X \tNODE\tNODE\t192-383,576-767\t1\t\tN/A\nGPU6\tSYS\tSYS\tSYS\tSYS\tNODE\tNODE\t X \tNODE\t192-383,576-767\t1\t\tN/A\nGPU7\tSYS\tSYS\tSYS\tSYS\tNODE\tNODE\tNODE\t X \t192-383,576-767\t1\t\tN/A\n\nLegend:\n\n  X    = Self\n  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)\n  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node\n  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)\n  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)\n  PIX  = Connection traversing at most a single PCIe bridge\n  NV#  = Connection traversing a bonded set of # NVLinks\n",
+  "pcie": "index, pcie.link.gen.current, pcie.link.width.current, pcie.link.gen.max, pcie.link.width.max\n0, 5, 16, 5, 16\n1, 5, 16, 5, 16\n2, 5, 16, 5, 16\n3, 5, 16, 5, 16\n4, 5, 16, 5, 16\n5, 5, 16, 5, 16\n6, 5, 16, 5, 16\n7, 5, 16, 5, 16\n",
+  "numactl": "available: 2 nodes (0-1)\nnode 0 cpus: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 160 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175 176 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191 384 385 386 387 388 389 390 391 392 393 394 395 396 397 398 399 400 401 402 403 404 405 406 407 408 409 410 411 412 413 414 415 416 417 418 419 420 421 422 423 424 425 426 427 428 429 430 431 432 433 434 435 436 437 438 439 440 441 442 443 444 445 446 447 448 449 450 451 452 453 454 455 456 457 458 459 460 461 462 463 464 465 466 467 468 469 470 471 472 473 474 475 476 477 478 479 480 481 482 483 484 485 486 487 488 489 490 491 492 493 494 495 496 497 498 499 500 501 502 503 504 505 506 507 508 509 510 511 512 513 514 515 516 517 518 519 520 521 522 523 524 525 526 527 528 529 530 531 532 533 534 535 536 537 538 539 540 541 542 543 544 545 546 547 548 549 550 551 552 553 554 555 556 557 558 559 560 561 562 563 564 565 566 567 568 569 570 571 572 573 574 575\nnode 0 size: 1160154 MB\nnode 0 free: 218562 MB\nnode 1 cpus: 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 215 216 217 218 219 220 221 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255 256 257 258 259 260 261 262 263 264 265 266 267 268 269 270 271 272 273 274 275 276 277 278 279 280 281 282 283 284 285 286 287 288 289 290 291 292 293 294 295 296 297 298 299 300 301 302 303 304 305 306 307 308 309 310 311 312 313 314 315 316 317 318 319 320 321 322 323 324 325 326 327 328 329 330 331 332 333 334 335 336 337 338 339 340 341 342 343 344 345 346 347 348 349 350 351 352 353 354 355 356 357 358 359 360 361 362 363 364 365 366 367 368 369 370 371 372 373 374 375 376 377 378 379 380 381 382 383 576 577 578 579 580 581 582 583 584 585 586 587 588 589 590 591 592 593 594 595 596 597 598 599 600 601 602 603 604 605 606 607 608 609 610 611 612 613 614 615 616 617 618 619 620 621 622 623 624 625 626 627 628 629 630 631 632 633 634 635 636 637 638 639 640 641 642 643 644 645 646 647 648 649 650 651 652 653 654 655 656 657 658 659 660 661 662 663 664 665 666 667 668 669 670 671 672 673 674 675 676 677 678 679 680 681 682 683 684 685 686 687 688 689 690 691 692 693 694 695 696 697 698 699 700 701 702 703 704 705 706 707 708 709 710 711 712 713 714 715 716 717 718 719 720 721 722 723 724 725 726 727 728 729 730 731 732 733 734 735 736 737 738 739 740 741 742 743 744 745 746 747 748 749 750 751 752 753 754 755 756 757 758 759 760 761 762 763 764 765 766 767\nnode 1 size: 1158947 MB\nnode 1 free: 164238 MB\nnode distances:\nnode   0   1 \n  0:  10  32 \n  1:  32  10 \n",
+  "lscpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           52 bits physical, 57 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  768\nOn-line CPU(s) list:                     0-767\nVendor ID:                               AuthenticAMD\nModel name:                              AMD EPYC 9K65 192-Core Processor\nCPU family:                              26\nModel:                                   17\nThread(s) per core:                      2\nCore(s) per socket:                      192\nSocket(s):                               2\nStepping:                                0\nFrequency boost:                         enabled\nCPU(s) scaling MHz:                      62%\nCPU max MHz:                             3700.1951\nCPU min MHz:                             1500.0000\nBogoMIPS:                                4493.34\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good amd_lbr_v2 nopl xtopology nonstop_tsc cpuid extd_apicid aperfmperf rapl pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs skinit wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpb cat_l3 cdp_l3 hw_pstate ssbd mba perfmon_v2 ibrs ibpb stibp ibrs_enhanced vmmcall fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid cqm rdt_a avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local avx_vnni avx512_bf16 clzero irperf xsaveerptr rdpru wbnoinvd amd_ppin cppc arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold avic v_vmsave_vmload vgif x2avic v_spec_ctrl vnmi avx512vbmi umip pku ospke avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq la57 rdpid bus_lock_detect movdiri movdir64b overflow_recov succor smca fsrm avx512_vp2intersect flush_l1d debug_swap rmpread segmented_rmp csv3 amd_lbr_pmc_freeze\nVirtualization:                          AMD-V\nL1d cache:                               18 MiB (384 instances)\nL1i cache:                               12 MiB (384 instances)\nL2 cache:                                384 MiB (384 instances)\nL3 cache:                                768 MiB (24 instances)\nNUMA node(s):                            2\nNUMA node0 CPU(s):                       0-191,384-575\nNUMA node1 CPU(s):                       192-383,576-767\nVulnerability Gather data sampling:      Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Reg file data sampling:    Not affected\nVulnerability Retbleed:                  Not affected\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Vulnerable\nVulnerability Spectre v1:                Vulnerable: __user pointer sanitization and usercopy barriers only; no swapgs barriers\nVulnerability Spectre v2:                Vulnerable; IBPB: disabled; STIBP: disabled; PBRSB-eIBRS: Not affected; BHI: Not affected\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected\n",
+  "cdp": "BOOT_IMAGE=(hd0,gpt1)/boot/vmlinuz-6.6.119-49.30.tl4.x86_64 root=UUID=98d1a37b-87c0-49e5-a614-d9d5f31bb226 ro module.sig_enforce=1 tk_private=1 console=tty0 vconsole.keymap=us crashkernel=3G-16G:256M,16G-64G:384M,64G-128G:512M,128G-486G:768M,486G-972G:1024M,972G-:2048M vconsole.font=latarcyrheb-sun16 net.ifnames=0 biosdevname=0 intel_idle.max_cstate=1 intel_pstate=disable iommu=pt amd_iommu=on intel_iommu=on mitigations=off selinux=0 tsc=reliable clocksource=tsc cgroup.memory=nobpf systemd.legacy_systemd_cgroup_controller=1 systemd.unified_cgroup_hierarchy=0 SYSTEMD_CGROUP_ENABLE_LEGACY_FORCE=1\n",
+  "node_meminfo": {
+   "node0": {
+    "MemTotal": "1187998412",
+    "MemFree": "223834012",
+    "MemUsed": "964164400"
+   },
+   "node1": {
+    "MemTotal": "1186762420",
+    "MemFree": "168179156",
+    "MemUsed": "1018583264"
+   }
+  },
+  "memlock_limit_bytes": [
+   8388608,
+   8388608
+  ]
+ },
+ "results": {
+  "g0_n0_solo": {
+   "gpu": 0,
+   "node": 0,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f7650000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2948,
+    "GBps": 56.91,
+    "ms_min": 0.2937
+   },
+   "64": {
+    "ms_med": 1.165,
+    "GBps": 57.61,
+    "ms_min": 1.1644
+   },
+   "256": {
+    "ms_med": 4.6464,
+    "GBps": 57.77,
+    "ms_min": 4.645
+   },
+   "1024": {
+    "ms_med": 18.5733,
+    "GBps": 57.81,
+    "ms_min": 18.5693
+   },
+   "2048": {
+    "ms_med": 37.139,
+    "GBps": 57.82,
+    "ms_min": 37.136
+   },
+   "4096": {
+    "ms_med": 74.2748,
+    "GBps": 57.83,
+    "ms_min": 74.2705
+   }
+  },
+  "g0_n1_solo": {
+   "gpu": 0,
+   "node": 1,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f14dc000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2948,
+    "GBps": 56.91,
+    "ms_min": 0.2946
+   },
+   "64": {
+    "ms_med": 1.165,
+    "GBps": 57.6,
+    "ms_min": 1.1644
+   },
+   "256": {
+    "ms_med": 4.648,
+    "GBps": 57.75,
+    "ms_min": 4.6474
+   },
+   "1024": {
+    "ms_med": 18.5713,
+    "GBps": 57.82,
+    "ms_min": 18.5705
+   },
+   "2048": {
+    "ms_med": 37.1864,
+    "GBps": 57.75,
+    "ms_min": 37.1795
+   },
+   "4096": {
+    "ms_med": 74.6034,
+    "GBps": 57.57,
+    "ms_min": 74.5882
+   }
+  },
+  "g1_n0_solo": {
+   "gpu": 1,
+   "node": 0,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f6a60000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2948,
+    "GBps": 56.92,
+    "ms_min": 0.2943
+   },
+   "64": {
+    "ms_med": 1.1648,
+    "GBps": 57.61,
+    "ms_min": 1.1641
+   },
+   "256": {
+    "ms_med": 4.6454,
+    "GBps": 57.79,
+    "ms_min": 4.6449
+   },
+   "1024": {
+    "ms_med": 18.5695,
+    "GBps": 57.82,
+    "ms_min": 18.5692
+   },
+   "2048": {
+    "ms_med": 37.1356,
+    "GBps": 57.83,
+    "ms_min": 37.134
+   },
+   "4096": {
+    "ms_med": 74.2712,
+    "GBps": 57.83,
+    "ms_min": 74.2673
+   }
+  },
+  "g1_n1_solo": {
+   "gpu": 1,
+   "node": 1,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7fd2e8000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2949,
+    "GBps": 56.9,
+    "ms_min": 0.2944
+   },
+   "64": {
+    "ms_med": 1.165,
+    "GBps": 57.6,
+    "ms_min": 1.1646
+   },
+   "256": {
+    "ms_med": 4.7044,
+    "GBps": 57.06,
+    "ms_min": 4.7024
+   },
+   "1024": {
+    "ms_med": 18.629,
+    "GBps": 57.64,
+    "ms_min": 18.627
+   },
+   "2048": {
+    "ms_med": 37.3034,
+    "GBps": 57.57,
+    "ms_min": 37.2891
+   },
+   "4096": {
+    "ms_med": 74.6529,
+    "GBps": 57.53,
+    "ms_min": 74.6304
+   }
+  },
+  "g2_n0_solo": {
+   "gpu": 2,
+   "node": 0,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f2edc000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2947,
+    "GBps": 56.93,
+    "ms_min": 0.2944
+   },
+   "64": {
+    "ms_med": 1.1649,
+    "GBps": 57.61,
+    "ms_min": 1.1643
+   },
+   "256": {
+    "ms_med": 4.6454,
+    "GBps": 57.78,
+    "ms_min": 4.6447
+   },
+   "1024": {
+    "ms_med": 18.5698,
+    "GBps": 57.82,
+    "ms_min": 18.5686
+   },
+   "2048": {
+    "ms_med": 37.1353,
+    "GBps": 57.83,
+    "ms_min": 37.1347
+   },
+   "4096": {
+    "ms_med": 74.2727,
+    "GBps": 57.83,
+    "ms_min": 74.2698
+   }
+  },
+  "g2_n1_solo": {
+   "gpu": 2,
+   "node": 1,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f6678000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2948,
+    "GBps": 56.92,
+    "ms_min": 0.2945
+   },
+   "64": {
+    "ms_med": 1.1652,
+    "GBps": 57.6,
+    "ms_min": 1.1646
+   },
+   "256": {
+    "ms_med": 4.6467,
+    "GBps": 57.77,
+    "ms_min": 4.6459
+   },
+   "1024": {
+    "ms_med": 18.5711,
+    "GBps": 57.82,
+    "ms_min": 18.57
+   },
+   "2048": {
+    "ms_med": 37.3188,
+    "GBps": 57.54,
+    "ms_min": 37.3064
+   },
+   "4096": {
+    "ms_med": 74.7873,
+    "GBps": 57.43,
+    "ms_min": 74.6212
+   }
+  },
+  "g3_n0_solo": {
+   "gpu": 3,
+   "node": 0,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f2dc0000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2947,
+    "GBps": 56.93,
+    "ms_min": 0.2937
+   },
+   "64": {
+    "ms_med": 1.1648,
+    "GBps": 57.62,
+    "ms_min": 1.1644
+   },
+   "256": {
+    "ms_med": 4.6453,
+    "GBps": 57.79,
+    "ms_min": 4.6447
+   },
+   "1024": {
+    "ms_med": 18.5737,
+    "GBps": 57.81,
+    "ms_min": 18.5695
+   },
+   "2048": {
+    "ms_med": 37.1364,
+    "GBps": 57.83,
+    "ms_min": 37.1313
+   },
+   "4096": {
+    "ms_med": 74.2768,
+    "GBps": 57.82,
+    "ms_min": 74.2731
+   }
+  },
+  "g3_n1_solo": {
+   "gpu": 3,
+   "node": 1,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f7bb8000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2948,
+    "GBps": 56.92,
+    "ms_min": 0.2946
+   },
+   "64": {
+    "ms_med": 1.165,
+    "GBps": 57.6,
+    "ms_min": 1.1644
+   },
+   "256": {
+    "ms_med": 4.6475,
+    "GBps": 57.76,
+    "ms_min": 4.6471
+   },
+   "1024": {
+    "ms_med": 18.5724,
+    "GBps": 57.81,
+    "ms_min": 18.5714
+   },
+   "2048": {
+    "ms_med": 37.2249,
+    "GBps": 57.69,
+    "ms_min": 37.2212
+   },
+   "4096": {
+    "ms_med": 74.8387,
+    "GBps": 57.39,
+    "ms_min": 74.5903
+   }
+  },
+  "g4_n0_solo": {
+   "gpu": 4,
+   "node": 0,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7fd644000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2948,
+    "GBps": 56.91,
+    "ms_min": 0.2945
+   },
+   "64": {
+    "ms_med": 1.1649,
+    "GBps": 57.61,
+    "ms_min": 1.1646
+   },
+   "256": {
+    "ms_med": 4.6503,
+    "GBps": 57.72,
+    "ms_min": 4.6486
+   },
+   "1024": {
+    "ms_med": 18.5774,
+    "GBps": 57.8,
+    "ms_min": 18.5735
+   },
+   "2048": {
+    "ms_med": 37.2394,
+    "GBps": 57.67,
+    "ms_min": 37.2167
+   },
+   "4096": {
+    "ms_med": 74.6787,
+    "GBps": 57.51,
+    "ms_min": 74.6587
+   }
+  },
+  "g4_n1_solo": {
+   "gpu": 4,
+   "node": 1,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7ff5cc000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2947,
+    "GBps": 56.94,
+    "ms_min": 0.2944
+   },
+   "64": {
+    "ms_med": 1.1647,
+    "GBps": 57.62,
+    "ms_min": 1.1644
+   },
+   "256": {
+    "ms_med": 4.6452,
+    "GBps": 57.79,
+    "ms_min": 4.6444
+   },
+   "1024": {
+    "ms_med": 18.5687,
+    "GBps": 57.83,
+    "ms_min": 18.5686
+   },
+   "2048": {
+    "ms_med": 37.1336,
+    "GBps": 57.83,
+    "ms_min": 37.1324
+   },
+   "4096": {
+    "ms_med": 74.2692,
+    "GBps": 57.83,
+    "ms_min": 74.2662
+   }
+  },
+  "g5_n0_solo": {
+   "gpu": 5,
+   "node": 0,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f2b04000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2948,
+    "GBps": 56.91,
+    "ms_min": 0.2943
+   },
+   "64": {
+    "ms_med": 1.1651,
+    "GBps": 57.6,
+    "ms_min": 1.1647
+   },
+   "256": {
+    "ms_med": 4.6561,
+    "GBps": 57.65,
+    "ms_min": 4.655
+   },
+   "1024": {
+    "ms_med": 18.5816,
+    "GBps": 57.79,
+    "ms_min": 18.5801
+   },
+   "2048": {
+    "ms_med": 37.2814,
+    "GBps": 57.6,
+    "ms_min": 37.2664
+   },
+   "4096": {
+    "ms_med": 74.809,
+    "GBps": 57.41,
+    "ms_min": 74.7186
+   }
+  },
+  "g5_n1_solo": {
+   "gpu": 5,
+   "node": 1,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7faf3c000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2947,
+    "GBps": 56.93,
+    "ms_min": 0.2941
+   },
+   "64": {
+    "ms_med": 1.1649,
+    "GBps": 57.61,
+    "ms_min": 1.1639
+   },
+   "256": {
+    "ms_med": 4.6454,
+    "GBps": 57.79,
+    "ms_min": 4.6451
+   },
+   "1024": {
+    "ms_med": 18.5692,
+    "GBps": 57.82,
+    "ms_min": 18.5688
+   },
+   "2048": {
+    "ms_med": 37.1338,
+    "GBps": 57.83,
+    "ms_min": 37.1325
+   },
+   "4096": {
+    "ms_med": 74.2695,
+    "GBps": 57.83,
+    "ms_min": 74.2687
+   }
+  },
+  "g6_n0_solo": {
+   "gpu": 6,
+   "node": 0,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f3e50000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2949,
+    "GBps": 56.89,
+    "ms_min": 0.2945
+   },
+   "64": {
+    "ms_med": 1.169,
+    "GBps": 57.41,
+    "ms_min": 1.1681
+   },
+   "256": {
+    "ms_med": 4.652,
+    "GBps": 57.7,
+    "ms_min": 4.6511
+   },
+   "1024": {
+    "ms_med": 18.5826,
+    "GBps": 57.78,
+    "ms_min": 18.5806
+   },
+   "2048": {
+    "ms_med": 37.2326,
+    "GBps": 57.68,
+    "ms_min": 37.2049
+   },
+   "4096": {
+    "ms_med": 74.6613,
+    "GBps": 57.53,
+    "ms_min": 74.6576
+   }
+  },
+  "g6_n1_solo": {
+   "gpu": 6,
+   "node": 1,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f37bc000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2947,
+    "GBps": 56.94,
+    "ms_min": 0.2941
+   },
+   "64": {
+    "ms_med": 1.1647,
+    "GBps": 57.62,
+    "ms_min": 1.1644
+   },
+   "256": {
+    "ms_med": 4.6454,
+    "GBps": 57.79,
+    "ms_min": 4.6447
+   },
+   "1024": {
+    "ms_med": 18.5689,
+    "GBps": 57.82,
+    "ms_min": 18.5686
+   },
+   "2048": {
+    "ms_med": 37.1335,
+    "GBps": 57.83,
+    "ms_min": 37.1325
+   },
+   "4096": {
+    "ms_med": 74.2695,
+    "GBps": 57.83,
+    "ms_min": 74.2654
+   }
+  },
+  "g7_n0_solo": {
+   "gpu": 7,
+   "node": 0,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7fa088000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2948,
+    "GBps": 56.91,
+    "ms_min": 0.2935
+   },
+   "64": {
+    "ms_med": 1.165,
+    "GBps": 57.61,
+    "ms_min": 1.1645
+   },
+   "256": {
+    "ms_med": 4.6458,
+    "GBps": 57.78,
+    "ms_min": 4.6449
+   },
+   "1024": {
+    "ms_med": 18.5695,
+    "GBps": 57.82,
+    "ms_min": 18.5692
+   },
+   "2048": {
+    "ms_med": 37.2868,
+    "GBps": 57.59,
+    "ms_min": 37.2751
+   },
+   "4096": {
+    "ms_med": 74.6628,
+    "GBps": 57.52,
+    "ms_min": 74.6082
+   }
+  },
+  "g7_n1_solo": {
+   "gpu": 7,
+   "node": 1,
+   "tag": "solo",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f10bc000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2947,
+    "GBps": 56.93,
+    "ms_min": 0.2945
+   },
+   "64": {
+    "ms_med": 1.1647,
+    "GBps": 57.62,
+    "ms_min": 1.1643
+   },
+   "256": {
+    "ms_med": 4.6449,
+    "GBps": 57.79,
+    "ms_min": 4.6448
+   },
+   "1024": {
+    "ms_med": 18.5686,
+    "GBps": 57.83,
+    "ms_min": 18.5684
+   },
+   "2048": {
+    "ms_med": 37.1334,
+    "GBps": 57.83,
+    "ms_min": 37.1319
+   },
+   "4096": {
+    "ms_med": 74.2691,
+    "GBps": 57.83,
+    "ms_min": 74.2674
+   }
+  },
+  "g0_n0_conc": {
+   "gpu": 0,
+   "node": 0,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7ff260000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2996,
+    "GBps": 56.0,
+    "ms_min": 0.2965
+   },
+   "64": {
+    "ms_med": 1.211,
+    "GBps": 55.41,
+    "ms_min": 1.1791
+   },
+   "256": {
+    "ms_med": 5.5795,
+    "GBps": 48.11,
+    "ms_min": 5.1211
+   },
+   "1024": {
+    "ms_med": 22.0206,
+    "GBps": 48.76,
+    "ms_min": 21.1108
+   },
+   "2048": {
+    "ms_med": 44.4555,
+    "GBps": 48.31,
+    "ms_min": 43.0526
+   },
+   "4096": {
+    "ms_med": 88.4074,
+    "GBps": 48.58,
+    "ms_min": 83.5094
+   }
+  },
+  "g1_n0_conc": {
+   "gpu": 1,
+   "node": 0,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f0cdc000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2949,
+    "GBps": 56.9,
+    "ms_min": 0.2944
+   },
+   "64": {
+    "ms_med": 1.177,
+    "GBps": 57.02,
+    "ms_min": 1.1647
+   },
+   "256": {
+    "ms_med": 5.5834,
+    "GBps": 48.08,
+    "ms_min": 5.283
+   },
+   "1024": {
+    "ms_med": 22.1157,
+    "GBps": 48.55,
+    "ms_min": 21.684
+   },
+   "2048": {
+    "ms_med": 44.3289,
+    "GBps": 48.44,
+    "ms_min": 43.1791
+   },
+   "4096": {
+    "ms_med": 88.3763,
+    "GBps": 48.6,
+    "ms_min": 85.4882
+   }
+  },
+  "g2_n0_conc": {
+   "gpu": 2,
+   "node": 0,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f9970000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2948,
+    "GBps": 56.9,
+    "ms_min": 0.2946
+   },
+   "64": {
+    "ms_med": 1.1787,
+    "GBps": 56.93,
+    "ms_min": 1.1642
+   },
+   "256": {
+    "ms_med": 5.4436,
+    "GBps": 49.31,
+    "ms_min": 4.9763
+   },
+   "1024": {
+    "ms_med": 21.3469,
+    "GBps": 50.3,
+    "ms_min": 21.1852
+   },
+   "2048": {
+    "ms_med": 42.9964,
+    "GBps": 49.95,
+    "ms_min": 42.205
+   },
+   "4096": {
+    "ms_med": 85.9082,
+    "GBps": 49.99,
+    "ms_min": 83.7332
+   }
+  },
+  "g3_n0_conc": {
+   "gpu": 3,
+   "node": 0,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7fe208000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.3032,
+    "GBps": 55.33,
+    "ms_min": 0.2966
+   },
+   "64": {
+    "ms_med": 1.3572,
+    "GBps": 49.45,
+    "ms_min": 1.2212
+   },
+   "256": {
+    "ms_med": 5.4149,
+    "GBps": 49.57,
+    "ms_min": 4.9795
+   },
+   "1024": {
+    "ms_med": 21.3178,
+    "GBps": 50.37,
+    "ms_min": 20.9612
+   },
+   "2048": {
+    "ms_med": 43.1663,
+    "GBps": 49.75,
+    "ms_min": 42.0401
+   },
+   "4096": {
+    "ms_med": 85.7074,
+    "GBps": 50.11,
+    "ms_min": 82.5275
+   }
+  },
+  "g4_n0_conc": {
+   "gpu": 4,
+   "node": 0,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7fc66c000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2948,
+    "GBps": 56.91,
+    "ms_min": 0.2945
+   },
+   "64": {
+    "ms_med": 1.7524,
+    "GBps": 38.3,
+    "ms_min": 1.1655
+   },
+   "256": {
+    "ms_med": 7.9805,
+    "GBps": 33.64,
+    "ms_min": 7.7278
+   },
+   "1024": {
+    "ms_med": 31.624,
+    "GBps": 33.95,
+    "ms_min": 31.3654
+   },
+   "2048": {
+    "ms_med": 63.3192,
+    "GBps": 33.92,
+    "ms_min": 63.0513
+   },
+   "4096": {
+    "ms_med": 123.4416,
+    "GBps": 34.79,
+    "ms_min": 96.7891
+   }
+  },
+  "g5_n0_conc": {
+   "gpu": 5,
+   "node": 0,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f6b00000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.4464,
+    "GBps": 37.59,
+    "ms_min": 0.3502
+   },
+   "64": {
+    "ms_med": 1.9897,
+    "GBps": 33.73,
+    "ms_min": 1.7152
+   },
+   "256": {
+    "ms_med": 7.94,
+    "GBps": 33.81,
+    "ms_min": 7.6583
+   },
+   "1024": {
+    "ms_med": 31.5731,
+    "GBps": 34.01,
+    "ms_min": 31.1336
+   },
+   "2048": {
+    "ms_med": 63.234,
+    "GBps": 33.96,
+    "ms_min": 62.6474
+   },
+   "4096": {
+    "ms_med": 123.2265,
+    "GBps": 34.85,
+    "ms_min": 87.3663
+   }
+  },
+  "g6_n0_conc": {
+   "gpu": 6,
+   "node": 0,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f3c18000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.4922,
+    "GBps": 34.09,
+    "ms_min": 0.4546
+   },
+   "64": {
+    "ms_med": 1.979,
+    "GBps": 33.91,
+    "ms_min": 1.9169
+   },
+   "256": {
+    "ms_med": 7.8102,
+    "GBps": 34.37,
+    "ms_min": 7.5815
+   },
+   "1024": {
+    "ms_med": 31.0291,
+    "GBps": 34.6,
+    "ms_min": 30.6935
+   },
+   "2048": {
+    "ms_med": 62.1626,
+    "GBps": 34.55,
+    "ms_min": 61.1799
+   },
+   "4096": {
+    "ms_med": 123.8042,
+    "GBps": 34.69,
+    "ms_min": 87.299
+   }
+  },
+  "g7_n0_conc": {
+   "gpu": 7,
+   "node": 0,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f16e4000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N0=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "0": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2965,
+    "GBps": 56.58,
+    "ms_min": 0.2948
+   },
+   "64": {
+    "ms_med": 1.1701,
+    "GBps": 57.35,
+    "ms_min": 1.1654
+   },
+   "256": {
+    "ms_med": 7.8563,
+    "GBps": 34.17,
+    "ms_min": 4.6491
+   },
+   "1024": {
+    "ms_med": 31.3043,
+    "GBps": 34.3,
+    "ms_min": 30.926
+   },
+   "2048": {
+    "ms_med": 62.6495,
+    "GBps": 34.28,
+    "ms_min": 62.5791
+   },
+   "4096": {
+    "ms_med": 123.0983,
+    "GBps": 34.89,
+    "ms_min": 117.9265
+   }
+  },
+  "g0_n1_conc": {
+   "gpu": 0,
+   "node": 1,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7fe820000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.4103,
+    "GBps": 40.89,
+    "ms_min": 0.2947
+   },
+   "64": {
+    "ms_med": 1.9541,
+    "GBps": 34.34,
+    "ms_min": 1.7996
+   },
+   "256": {
+    "ms_med": 8.2032,
+    "GBps": 32.72,
+    "ms_min": 7.5656
+   },
+   "1024": {
+    "ms_med": 31.5914,
+    "GBps": 33.99,
+    "ms_min": 30.7634
+   },
+   "2048": {
+    "ms_med": 62.6532,
+    "GBps": 34.28,
+    "ms_min": 60.0767
+   },
+   "4096": {
+    "ms_med": 119.995,
+    "GBps": 35.79,
+    "ms_min": 114.5488
+   }
+  },
+  "g1_n1_conc": {
+   "gpu": 1,
+   "node": 1,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f90cc000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.408,
+    "GBps": 41.12,
+    "ms_min": 0.3372
+   },
+   "64": {
+    "ms_med": 1.945,
+    "GBps": 34.5,
+    "ms_min": 1.7351
+   },
+   "256": {
+    "ms_med": 8.1624,
+    "GBps": 32.89,
+    "ms_min": 7.9309
+   },
+   "1024": {
+    "ms_med": 31.6167,
+    "GBps": 33.96,
+    "ms_min": 31.482
+   },
+   "2048": {
+    "ms_med": 62.6027,
+    "GBps": 34.3,
+    "ms_min": 61.5932
+   },
+   "4096": {
+    "ms_med": 119.8736,
+    "GBps": 35.83,
+    "ms_min": 114.9346
+   }
+  },
+  "g2_n1_conc": {
+   "gpu": 2,
+   "node": 1,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f40a0000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.4772,
+    "GBps": 35.15,
+    "ms_min": 0.4667
+   },
+   "64": {
+    "ms_med": 1.9217,
+    "GBps": 34.92,
+    "ms_min": 1.799
+   },
+   "256": {
+    "ms_med": 7.9517,
+    "GBps": 33.76,
+    "ms_min": 6.9934
+   },
+   "1024": {
+    "ms_med": 30.9909,
+    "GBps": 34.65,
+    "ms_min": 29.6867
+   },
+   "2048": {
+    "ms_med": 61.6312,
+    "GBps": 34.84,
+    "ms_min": 61.0464
+   },
+   "4096": {
+    "ms_med": 120.6407,
+    "GBps": 35.6,
+    "ms_min": 118.3278
+   }
+  },
+  "g3_n1_conc": {
+   "gpu": 3,
+   "node": 1,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7fe88c000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.4032,
+    "GBps": 41.61,
+    "ms_min": 0.2941
+   },
+   "64": {
+    "ms_med": 1.9251,
+    "GBps": 34.86,
+    "ms_min": 1.815
+   },
+   "256": {
+    "ms_med": 8.0767,
+    "GBps": 33.24,
+    "ms_min": 8.0474
+   },
+   "1024": {
+    "ms_med": 31.3371,
+    "GBps": 34.26,
+    "ms_min": 31.1272
+   },
+   "2048": {
+    "ms_med": 62.0233,
+    "GBps": 34.62,
+    "ms_min": 61.3026
+   },
+   "4096": {
+    "ms_med": 118.9411,
+    "GBps": 36.11,
+    "ms_min": 117.8159
+   }
+  },
+  "g4_n1_conc": {
+   "gpu": 4,
+   "node": 1,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f93b0000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.296,
+    "GBps": 56.67,
+    "ms_min": 0.2957
+   },
+   "64": {
+    "ms_med": 1.1665,
+    "GBps": 57.53,
+    "ms_min": 1.1655
+   },
+   "256": {
+    "ms_med": 5.471,
+    "GBps": 49.06,
+    "ms_min": 4.6468
+   },
+   "1024": {
+    "ms_med": 22.9972,
+    "GBps": 46.69,
+    "ms_min": 22.3603
+   },
+   "2048": {
+    "ms_med": 45.3796,
+    "GBps": 47.32,
+    "ms_min": 43.8655
+   },
+   "4096": {
+    "ms_med": 91.1289,
+    "GBps": 47.13,
+    "ms_min": 84.2377
+   }
+  },
+  "g5_n1_conc": {
+   "gpu": 5,
+   "node": 1,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f6944000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.3444,
+    "GBps": 48.72,
+    "ms_min": 0.3279
+   },
+   "64": {
+    "ms_med": 1.3971,
+    "GBps": 48.04,
+    "ms_min": 1.2633
+   },
+   "256": {
+    "ms_med": 5.8705,
+    "GBps": 45.73,
+    "ms_min": 5.4571
+   },
+   "1024": {
+    "ms_med": 22.5939,
+    "GBps": 47.52,
+    "ms_min": 22.1384
+   },
+   "2048": {
+    "ms_med": 44.8884,
+    "GBps": 47.84,
+    "ms_min": 38.8252
+   },
+   "4096": {
+    "ms_med": 90.8059,
+    "GBps": 47.3,
+    "ms_min": 82.1366
+   }
+  },
+  "g6_n1_conc": {
+   "gpu": 6,
+   "node": 1,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f2af4000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2969,
+    "GBps": 56.5,
+    "ms_min": 0.2952
+   },
+   "64": {
+    "ms_med": 1.282,
+    "GBps": 52.35,
+    "ms_min": 1.165
+   },
+   "256": {
+    "ms_med": 5.6375,
+    "GBps": 47.62,
+    "ms_min": 5.0661
+   },
+   "1024": {
+    "ms_med": 21.9931,
+    "GBps": 48.82,
+    "ms_min": 21.4385
+   },
+   "2048": {
+    "ms_med": 43.7546,
+    "GBps": 49.08,
+    "ms_min": 39.4804
+   },
+   "4096": {
+    "ms_med": 87.5958,
+    "GBps": 49.03,
+    "ms_min": 82.6911
+   }
+  },
+  "g7_n1_conc": {
+   "gpu": 7,
+   "node": 1,
+   "tag": "conc",
+   "numa_nodes": [
+    "has_cpu",
+    "has_generic_initiator",
+    "has_memory",
+    "has_normal_memory",
+    "node0",
+    "node1",
+    "online",
+    "possible",
+    "power",
+    "uevent"
+   ],
+   "numa_maps": "7f2d7c000000 default file=/dev/zero\\040(deleted) dirty=1048576 active=0 N1=1048576 kernelpagesize_kB=4",
+   "placement": {
+    "1": "1048576"
+   },
+   "16": {
+    "ms_med": 0.2967,
+    "GBps": 56.55,
+    "ms_min": 0.2959
+   },
+   "64": {
+    "ms_med": 1.1676,
+    "GBps": 57.48,
+    "ms_min": 1.1662
+   },
+   "256": {
+    "ms_med": 5.5117,
+    "GBps": 48.7,
+    "ms_min": 5.1707
+   },
+   "1024": {
+    "ms_med": 22.1864,
+    "GBps": 48.4,
+    "ms_min": 21.3786
+   },
+   "2048": {
+    "ms_med": 43.7483,
+    "GBps": 49.09,
+    "ms_min": 41.6254
+   },
+   "4096": {
+    "ms_med": 87.903,
+    "GBps": 48.86,
+    "ms_min": 82.3732
+   }
+  }
+ }
+}

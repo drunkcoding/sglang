@@ -1,0 +1,64 @@
+{
+  "candidate_id": "ep-comm-nccl-vs-ipc",
+  "run_id": "manual-sweep-20261214",
+  "round": 2,
+  "title": "EP4/TP4 and EP8/TP8 isolated collectives: NCCL vs FlashInfer PCIe IPC (seed config and tuned)",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "DSV4.1 EP8: all-to-all bf16 27.5 ms at T=2048 (98304 rows/rank), NCCL all-reduce 9.71 ms at T=256. IPC/NCCL all-reduce ratio (tuned) EP8 0.71-1.53, EP4 0.72-2.19; IPC faster only for sub-MB messages.",
+    "hypothesis": "PCIe one-shot IPC should beat NCCL for small all-reduce messages; for all-to-all dispatch there is no IPC kernel in the pip package.",
+    "benchmark": "7 tokens-per-expert points; median over ranks, max across ranks",
+    "accuracy": "latency only, no numerical check",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/eprank.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "Rank.comm_ops / ctime"
+      },
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/ep.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "stage driver"
+      }
+    ],
+    "commands": [
+      {
+        "label": "rank",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]",
+          "[redacted]"
+        ]
+      },
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      },
+      {
+        "label": "tuned",
+        "argv": [
+          "ROOF142_STAGE=[redacted]",
+          "[redacted]",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/roofline-baseline-20261214.json",
+    "state": "present",
+    "sha256": "abe1bf00aacb68cf7f53d33df876ef746417b8f24ba63b75d6c2fca9e570fd6e"
+  }
+}

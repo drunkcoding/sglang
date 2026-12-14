@@ -1,0 +1,37 @@
+{
+  "candidate_id": "rev-ragged-crash",
+  "run_id": "manual-sweep-20261214",
+  "round": 3,
+  "title": "Revisit: ragged_bmm illegal-memory-access could not be reproduced",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "22 plain calls over the T grid in one process complete; the first-pass crash (serial process with timing loops) did not recur. Cause not identified.",
+    "hypothesis": "A single-process sequence would reproduce the crash.",
+    "benchmark": "one call per T",
+    "accuracy": "n/a",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/rdiag.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "part_d"
+      }
+    ],
+    "commands": [
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/roofline-baseline-20261214.json",
+    "state": "present",
+    "sha256": "abe1bf00aacb68cf7f53d33df876ef746417b8f24ba63b75d6c2fca9e570fd6e"
+  }
+}

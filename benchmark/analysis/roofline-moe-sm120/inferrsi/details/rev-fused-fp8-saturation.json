@@ -1,0 +1,25 @@
+{
+ "change_kind": "configuration",
+ "summary": "With weight scale 0.5 the fc2 input reaches 3894 (> 448) and the kernel differs by 0.44 from the unquantised reference; at scale <=0.1 the difference vs an e4m3-quantised reference is 0.0138.",
+ "hypothesis": "Hypothesis: per-tensor scale 1.0 saturates the e4m3 fc2 input on large-magnitude fake data.",
+ "benchmark": "T=16, 128 sampled tokens",
+ "accuracy": "rel 0.014",
+ "code_locations": [
+  {
+   "path": "outputs/roofline-moe-142/kit/bench/roofbench/rdiag2.py",
+   "line_start": 1,
+   "line_end": 1,
+   "note": "part_b"
+  }
+ ],
+ "commands": [
+  {
+   "label": "stage",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.rdiag2"
+   ]
+  }
+ ]
+}

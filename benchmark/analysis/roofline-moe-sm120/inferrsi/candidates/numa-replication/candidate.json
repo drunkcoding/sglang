@@ -1,0 +1,37 @@
+{
+  "candidate_id": "numa-replication",
+  "run_id": "manual-sweep-20261214",
+  "round": 7,
+  "title": "Host DRAM NUMA placement: cross-NUMA vs local reads and the replication benefit",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "Solo: local and cross-NUMA H2D reads are both ~58 GB/s (no penalty). With all 8 GPUs reading: local ~48 GB/s, cross-NUMA ~34 GB/s (0.71x); replicating the host buffer on both nodes makes each per-layer read ~29% faster (4 GiB: 123 -> 91 ms per GPU) at 2x host memory.",
+    "hypothesis": "If per-layer weights are read from host DRAM by all GPUs at once, placing a replica on each NUMA node avoids the UPI bottleneck.",
+    "benchmark": "H2D pinned-copy bandwidth per GPU, sizes 16 MiB-4 GiB, solo and 8-GPU concurrent",
+    "accuracy": "n/a (copy only)",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/numa.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "worker(): CPU affinity, pinned alloc, numa_maps check, copy timing"
+      }
+    ],
+    "commands": [
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/numa-h2d-20261214.json",
+    "state": "present",
+    "sha256": "2a17b338224a0cb47ade5bcf826f51863e8f5d79721f7171e9d77ac7f54c7b02"
+  }
+}

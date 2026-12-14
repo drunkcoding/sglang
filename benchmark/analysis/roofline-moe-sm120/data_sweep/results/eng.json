@@ -1,0 +1,2828 @@
+{
+ "results": {
+  "per_rank_host_g0_n0": {
+   "gpu": 0,
+   "node": 0,
+   "pattern": "per_rank_host",
+   "tp_rank": 0,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 1.1,
+   "register_s": 1.7,
+   "numa_maps": "7ffdd9bdd000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 0,
+   "row_hi": 48000771,
+   "1": {
+    "ids": 24,
+    "owned": 2,
+    "ms_med": 0.01814,
+    "ms_min": 0.01504,
+    "ms_p90": 0.02784,
+    "us_per_owned_row": 9.072
+   },
+   "8": {
+    "ids": 192,
+    "owned": 31,
+    "ms_med": 0.01498,
+    "ms_min": 0.01456,
+    "ms_p90": 0.01677,
+    "us_per_owned_row": 0.483
+   },
+   "32": {
+    "ids": 768,
+    "owned": 100,
+    "ms_med": 0.01533,
+    "ms_min": 0.01482,
+    "ms_p90": 0.01696,
+    "us_per_owned_row": 0.153
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 410,
+    "ms_med": 0.01501,
+    "ms_min": 0.01453,
+    "ms_p90": 0.01597,
+    "us_per_owned_row": 0.037
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1578,
+    "ms_med": 0.02067,
+    "ms_min": 0.02038,
+    "ms_p90": 0.02214,
+    "us_per_owned_row": 0.013
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6191,
+    "ms_med": 0.15373,
+    "ms_min": 0.15024,
+    "ms_p90": 0.15475,
+    "us_per_owned_row": 0.025
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24614,
+    "ms_med": 0.94074,
+    "ms_min": 0.93728,
+    "ms_p90": 0.94394,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g1_n0": {
+   "gpu": 1,
+   "node": 0,
+   "pattern": "per_rank_host",
+   "tp_rank": 1,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 0.6,
+   "register_s": 0.9,
+   "numa_maps": "7ffee03fa000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 48000771,
+   "row_hi": 96001542,
+   "1": {
+    "ids": 24,
+    "owned": 4,
+    "ms_med": 0.0193,
+    "ms_min": 0.01533,
+    "ms_p90": 0.02739,
+    "us_per_owned_row": 4.824
+   },
+   "8": {
+    "ids": 192,
+    "owned": 25,
+    "ms_med": 0.01533,
+    "ms_min": 0.01472,
+    "ms_p90": 0.01805,
+    "us_per_owned_row": 0.613
+   },
+   "32": {
+    "ids": 768,
+    "owned": 100,
+    "ms_med": 0.0153,
+    "ms_min": 0.01485,
+    "ms_p90": 0.01635,
+    "us_per_owned_row": 0.153
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 379,
+    "ms_med": 0.01517,
+    "ms_min": 0.01469,
+    "ms_p90": 0.0161,
+    "us_per_owned_row": 0.04
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1473,
+    "ms_med": 0.02061,
+    "ms_min": 0.01962,
+    "ms_p90": 0.02077,
+    "us_per_owned_row": 0.014
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6106,
+    "ms_med": 0.14659,
+    "ms_min": 0.14538,
+    "ms_p90": 0.14774,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24650,
+    "ms_med": 0.92515,
+    "ms_min": 0.92285,
+    "ms_p90": 0.92771,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g2_n0": {
+   "gpu": 2,
+   "node": 0,
+   "pattern": "per_rank_host",
+   "tp_rank": 2,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 1.1,
+   "register_s": 1.7,
+   "numa_maps": "7fff813fa000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 96001542,
+   "row_hi": 144002313,
+   "1": {
+    "ids": 24,
+    "owned": 4,
+    "ms_med": 0.01805,
+    "ms_min": 0.01526,
+    "ms_p90": 0.02656,
+    "us_per_owned_row": 4.512
+   },
+   "8": {
+    "ids": 192,
+    "owned": 28,
+    "ms_med": 0.01523,
+    "ms_min": 0.01466,
+    "ms_p90": 0.01648,
+    "us_per_owned_row": 0.544
+   },
+   "32": {
+    "ids": 768,
+    "owned": 86,
+    "ms_med": 0.0152,
+    "ms_min": 0.01446,
+    "ms_p90": 0.01744,
+    "us_per_owned_row": 0.177
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 408,
+    "ms_med": 0.01507,
+    "ms_min": 0.01446,
+    "ms_p90": 0.01651,
+    "us_per_owned_row": 0.037
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1577,
+    "ms_med": 0.02118,
+    "ms_min": 0.02029,
+    "ms_p90": 0.02246,
+    "us_per_owned_row": 0.013
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6185,
+    "ms_med": 0.15034,
+    "ms_min": 0.14752,
+    "ms_p90": 0.15261,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24503,
+    "ms_med": 0.92112,
+    "ms_min": 0.91926,
+    "ms_p90": 0.92317,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g3_n0": {
+   "gpu": 3,
+   "node": 0,
+   "pattern": "per_rank_host",
+   "tp_rank": 3,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 0.6,
+   "register_s": 1.0,
+   "numa_maps": "7ffecf9d1000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 144002313,
+   "row_hi": 192003084,
+   "1": {
+    "ids": 24,
+    "owned": 5,
+    "ms_med": 0.01798,
+    "ms_min": 0.01501,
+    "ms_p90": 0.02915,
+    "us_per_owned_row": 3.597
+   },
+   "8": {
+    "ids": 192,
+    "owned": 27,
+    "ms_med": 0.01504,
+    "ms_min": 0.0145,
+    "ms_p90": 0.01594,
+    "us_per_owned_row": 0.557
+   },
+   "32": {
+    "ids": 768,
+    "owned": 102,
+    "ms_med": 0.0152,
+    "ms_min": 0.01427,
+    "ms_p90": 0.01757,
+    "us_per_owned_row": 0.149
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 345,
+    "ms_med": 0.01498,
+    "ms_min": 0.01456,
+    "ms_p90": 0.01594,
+    "us_per_owned_row": 0.043
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1607,
+    "ms_med": 0.02179,
+    "ms_min": 0.02048,
+    "ms_p90": 0.02195,
+    "us_per_owned_row": 0.014
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6023,
+    "ms_med": 0.14352,
+    "ms_min": 0.14128,
+    "ms_p90": 0.14512,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24476,
+    "ms_med": 0.91683,
+    "ms_min": 0.91277,
+    "ms_p90": 0.91952,
+    "us_per_owned_row": 0.037
+   }
+  },
+  "per_rank_host_g4_n0": {
+   "gpu": 4,
+   "node": 0,
+   "pattern": "per_rank_host",
+   "tp_rank": 4,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 0.7,
+   "register_s": 1.2,
+   "numa_maps": "7ffd749d7000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 192003084,
+   "row_hi": 240003855,
+   "1": {
+    "ids": 24,
+    "owned": 3,
+    "ms_med": 0.01837,
+    "ms_min": 0.01581,
+    "ms_p90": 0.02928,
+    "us_per_owned_row": 6.123
+   },
+   "8": {
+    "ids": 192,
+    "owned": 23,
+    "ms_med": 0.01613,
+    "ms_min": 0.01453,
+    "ms_p90": 0.01904,
+    "us_per_owned_row": 0.701
+   },
+   "32": {
+    "ids": 768,
+    "owned": 98,
+    "ms_med": 0.01597,
+    "ms_min": 0.01507,
+    "ms_p90": 0.0168,
+    "us_per_owned_row": 0.163
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 371,
+    "ms_med": 0.0159,
+    "ms_min": 0.01494,
+    "ms_p90": 0.01856,
+    "us_per_owned_row": 0.043
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1594,
+    "ms_med": 0.02166,
+    "ms_min": 0.02074,
+    "ms_p90": 0.02266,
+    "us_per_owned_row": 0.014
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6168,
+    "ms_med": 0.14986,
+    "ms_min": 0.14778,
+    "ms_p90": 0.1513,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24744,
+    "ms_med": 0.93453,
+    "ms_min": 0.9312,
+    "ms_p90": 0.93856,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g5_n0": {
+   "gpu": 5,
+   "node": 0,
+   "pattern": "per_rank_host",
+   "tp_rank": 5,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 0.6,
+   "register_s": 0.9,
+   "numa_maps": "7ffe08fa1000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 240003855,
+   "row_hi": 288004626,
+   "1": {
+    "ids": 24,
+    "owned": 6,
+    "ms_med": 0.01981,
+    "ms_min": 0.01584,
+    "ms_p90": 0.02874,
+    "us_per_owned_row": 3.301
+   },
+   "8": {
+    "ids": 192,
+    "owned": 27,
+    "ms_med": 0.01584,
+    "ms_min": 0.01504,
+    "ms_p90": 0.01776,
+    "us_per_owned_row": 0.587
+   },
+   "32": {
+    "ids": 768,
+    "owned": 103,
+    "ms_med": 0.01603,
+    "ms_min": 0.01542,
+    "ms_p90": 0.01754,
+    "us_per_owned_row": 0.156
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 388,
+    "ms_med": 0.01606,
+    "ms_min": 0.01475,
+    "ms_p90": 0.01824,
+    "us_per_owned_row": 0.041
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1582,
+    "ms_med": 0.02141,
+    "ms_min": 0.0208,
+    "ms_p90": 0.02282,
+    "us_per_owned_row": 0.014
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6063,
+    "ms_med": 0.14835,
+    "ms_min": 0.14608,
+    "ms_p90": 0.14947,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24606,
+    "ms_med": 0.93056,
+    "ms_min": 0.92707,
+    "ms_p90": 0.93248,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g6_n0": {
+   "gpu": 6,
+   "node": 0,
+   "pattern": "per_rank_host",
+   "tp_rank": 6,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 1.1,
+   "register_s": 1.6,
+   "numa_maps": "7fff7d3b0000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 288004626,
+   "row_hi": 336005397,
+   "1": {
+    "ids": 24,
+    "owned": 1,
+    "ms_med": 0.01837,
+    "ms_min": 0.01562,
+    "ms_p90": 0.03158,
+    "us_per_owned_row": 18.368
+   },
+   "8": {
+    "ids": 192,
+    "owned": 20,
+    "ms_med": 0.01578,
+    "ms_min": 0.01542,
+    "ms_p90": 0.01702,
+    "us_per_owned_row": 0.789
+   },
+   "32": {
+    "ids": 768,
+    "owned": 82,
+    "ms_med": 0.01606,
+    "ms_min": 0.01578,
+    "ms_p90": 0.0176,
+    "us_per_owned_row": 0.196
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 354,
+    "ms_med": 0.01571,
+    "ms_min": 0.01456,
+    "ms_p90": 0.01741,
+    "us_per_owned_row": 0.044
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1502,
+    "ms_med": 0.02112,
+    "ms_min": 0.02077,
+    "ms_p90": 0.02179,
+    "us_per_owned_row": 0.014
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6197,
+    "ms_med": 0.15072,
+    "ms_min": 0.14784,
+    "ms_p90": 0.15181,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24245,
+    "ms_med": 0.91456,
+    "ms_min": 0.91187,
+    "ms_p90": 0.91658,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g7_n0": {
+   "gpu": 7,
+   "node": 0,
+   "pattern": "per_rank_host",
+   "tp_rank": 7,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 1.1,
+   "register_s": 1.6,
+   "numa_maps": "7ffc181bc000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 336005397,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 5,
+    "ms_med": 0.01949,
+    "ms_min": 0.01558,
+    "ms_p90": 0.02784,
+    "us_per_owned_row": 3.898
+   },
+   "8": {
+    "ids": 192,
+    "owned": 18,
+    "ms_med": 0.01594,
+    "ms_min": 0.01523,
+    "ms_p90": 0.0185,
+    "us_per_owned_row": 0.885
+   },
+   "32": {
+    "ids": 768,
+    "owned": 87,
+    "ms_med": 0.0159,
+    "ms_min": 0.0153,
+    "ms_p90": 0.0183,
+    "us_per_owned_row": 0.183
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 378,
+    "ms_med": 0.01584,
+    "ms_min": 0.01514,
+    "ms_p90": 0.01626,
+    "us_per_owned_row": 0.042
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1533,
+    "ms_med": 0.02093,
+    "ms_min": 0.02051,
+    "ms_p90": 0.02147,
+    "us_per_owned_row": 0.014
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6078,
+    "ms_med": 0.14829,
+    "ms_min": 0.14563,
+    "ms_p90": 0.14979,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24567,
+    "ms_med": 0.93174,
+    "ms_min": 0.92976,
+    "ms_p90": 0.93549,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g0_n1": {
+   "gpu": 0,
+   "node": 1,
+   "pattern": "per_rank_host",
+   "tp_rank": 0,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 2.2,
+   "register_s": 0.8,
+   "numa_maps": "7ffc34352000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 0,
+   "row_hi": 48000771,
+   "1": {
+    "ids": 24,
+    "owned": 2,
+    "ms_med": 0.01814,
+    "ms_min": 0.01549,
+    "ms_p90": 0.02755,
+    "us_per_owned_row": 9.072
+   },
+   "8": {
+    "ids": 192,
+    "owned": 31,
+    "ms_med": 0.01581,
+    "ms_min": 0.01475,
+    "ms_p90": 0.01798,
+    "us_per_owned_row": 0.51
+   },
+   "32": {
+    "ids": 768,
+    "owned": 100,
+    "ms_med": 0.01562,
+    "ms_min": 0.01523,
+    "ms_p90": 0.01629,
+    "us_per_owned_row": 0.156
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 410,
+    "ms_med": 0.01536,
+    "ms_min": 0.01494,
+    "ms_p90": 0.0177,
+    "us_per_owned_row": 0.037
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1578,
+    "ms_med": 0.02208,
+    "ms_min": 0.02054,
+    "ms_p90": 0.0223,
+    "us_per_owned_row": 0.014
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6191,
+    "ms_med": 0.15277,
+    "ms_min": 0.15002,
+    "ms_p90": 0.15587,
+    "us_per_owned_row": 0.025
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24614,
+    "ms_med": 0.94064,
+    "ms_min": 0.93837,
+    "ms_p90": 0.944,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g1_n1": {
+   "gpu": 1,
+   "node": 1,
+   "pattern": "per_rank_host",
+   "tp_rank": 1,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 2.9,
+   "register_s": 1.4,
+   "numa_maps": "7ffcecfdd000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 48000771,
+   "row_hi": 96001542,
+   "1": {
+    "ids": 24,
+    "owned": 4,
+    "ms_med": 0.01898,
+    "ms_min": 0.0161,
+    "ms_p90": 0.02848,
+    "us_per_owned_row": 4.744
+   },
+   "8": {
+    "ids": 192,
+    "owned": 25,
+    "ms_med": 0.01654,
+    "ms_min": 0.01558,
+    "ms_p90": 0.01725,
+    "us_per_owned_row": 0.662
+   },
+   "32": {
+    "ids": 768,
+    "owned": 100,
+    "ms_med": 0.01626,
+    "ms_min": 0.01568,
+    "ms_p90": 0.01699,
+    "us_per_owned_row": 0.163
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 379,
+    "ms_med": 0.01606,
+    "ms_min": 0.01549,
+    "ms_p90": 0.01862,
+    "us_per_owned_row": 0.042
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1473,
+    "ms_med": 0.02138,
+    "ms_min": 0.02077,
+    "ms_p90": 0.02182,
+    "us_per_owned_row": 0.015
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6106,
+    "ms_med": 0.14688,
+    "ms_min": 0.14499,
+    "ms_p90": 0.1489,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24650,
+    "ms_med": 0.92266,
+    "ms_min": 0.92013,
+    "ms_p90": 0.92467,
+    "us_per_owned_row": 0.037
+   }
+  },
+  "per_rank_host_g2_n1": {
+   "gpu": 2,
+   "node": 1,
+   "pattern": "per_rank_host",
+   "tp_rank": 2,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 1.8,
+   "register_s": 0.3,
+   "numa_maps": "7ffd1b7db000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 96001542,
+   "row_hi": 144002313,
+   "1": {
+    "ids": 24,
+    "owned": 4,
+    "ms_med": 0.01834,
+    "ms_min": 0.01549,
+    "ms_p90": 0.02851,
+    "us_per_owned_row": 4.584
+   },
+   "8": {
+    "ids": 192,
+    "owned": 28,
+    "ms_med": 0.01568,
+    "ms_min": 0.01501,
+    "ms_p90": 0.01683,
+    "us_per_owned_row": 0.56
+   },
+   "32": {
+    "ids": 768,
+    "owned": 86,
+    "ms_med": 0.01632,
+    "ms_min": 0.01562,
+    "ms_p90": 0.01811,
+    "us_per_owned_row": 0.19
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 408,
+    "ms_med": 0.0159,
+    "ms_min": 0.01514,
+    "ms_p90": 0.01654,
+    "us_per_owned_row": 0.039
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1577,
+    "ms_med": 0.02109,
+    "ms_min": 0.0207,
+    "ms_p90": 0.02246,
+    "us_per_owned_row": 0.013
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6185,
+    "ms_med": 0.15066,
+    "ms_min": 0.14848,
+    "ms_p90": 0.15197,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24503,
+    "ms_med": 0.92259,
+    "ms_min": 0.91981,
+    "ms_p90": 0.92512,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g3_n1": {
+   "gpu": 3,
+   "node": 1,
+   "pattern": "per_rank_host",
+   "tp_rank": 3,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 2.4,
+   "register_s": 1.2,
+   "numa_maps": "7ffcedbee000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 144002313,
+   "row_hi": 192003084,
+   "1": {
+    "ids": 24,
+    "owned": 5,
+    "ms_med": 0.01776,
+    "ms_min": 0.01565,
+    "ms_p90": 0.02643,
+    "us_per_owned_row": 3.552
+   },
+   "8": {
+    "ids": 192,
+    "owned": 27,
+    "ms_med": 0.01536,
+    "ms_min": 0.01408,
+    "ms_p90": 0.01638,
+    "us_per_owned_row": 0.569
+   },
+   "32": {
+    "ids": 768,
+    "owned": 102,
+    "ms_med": 0.01562,
+    "ms_min": 0.01504,
+    "ms_p90": 0.01779,
+    "us_per_owned_row": 0.153
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 345,
+    "ms_med": 0.01526,
+    "ms_min": 0.01478,
+    "ms_p90": 0.01706,
+    "us_per_owned_row": 0.044
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1607,
+    "ms_med": 0.02125,
+    "ms_min": 0.02083,
+    "ms_p90": 0.0232,
+    "us_per_owned_row": 0.013
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6023,
+    "ms_med": 0.14381,
+    "ms_min": 0.14179,
+    "ms_p90": 0.14563,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24476,
+    "ms_med": 0.91546,
+    "ms_min": 0.91162,
+    "ms_p90": 0.91786,
+    "us_per_owned_row": 0.037
+   }
+  },
+  "per_rank_host_g4_n1": {
+   "gpu": 4,
+   "node": 1,
+   "pattern": "per_rank_host",
+   "tp_rank": 4,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 3.0,
+   "register_s": 1.4,
+   "numa_maps": "7ffd62dfa000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 192003084,
+   "row_hi": 240003855,
+   "1": {
+    "ids": 24,
+    "owned": 3,
+    "ms_med": 0.01808,
+    "ms_min": 0.01523,
+    "ms_p90": 0.02742,
+    "us_per_owned_row": 6.027
+   },
+   "8": {
+    "ids": 192,
+    "owned": 23,
+    "ms_med": 0.01498,
+    "ms_min": 0.01469,
+    "ms_p90": 0.01629,
+    "us_per_owned_row": 0.651
+   },
+   "32": {
+    "ids": 768,
+    "owned": 98,
+    "ms_med": 0.0152,
+    "ms_min": 0.01482,
+    "ms_p90": 0.01581,
+    "us_per_owned_row": 0.155
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 371,
+    "ms_med": 0.01514,
+    "ms_min": 0.01469,
+    "ms_p90": 0.01626,
+    "us_per_owned_row": 0.041
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1594,
+    "ms_med": 0.0207,
+    "ms_min": 0.02038,
+    "ms_p90": 0.02246,
+    "us_per_owned_row": 0.013
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6168,
+    "ms_med": 0.14963,
+    "ms_min": 0.14752,
+    "ms_p90": 0.15021,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24744,
+    "ms_med": 0.93216,
+    "ms_min": 0.92746,
+    "ms_p90": 0.93373,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g5_n1": {
+   "gpu": 5,
+   "node": 1,
+   "pattern": "per_rank_host",
+   "tp_rank": 5,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 3.0,
+   "register_s": 1.2,
+   "numa_maps": "7ffc649eb000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 240003855,
+   "row_hi": 288004626,
+   "1": {
+    "ids": 24,
+    "owned": 6,
+    "ms_med": 0.01827,
+    "ms_min": 0.01494,
+    "ms_p90": 0.02787,
+    "us_per_owned_row": 3.045
+   },
+   "8": {
+    "ids": 192,
+    "owned": 27,
+    "ms_med": 0.01526,
+    "ms_min": 0.01472,
+    "ms_p90": 0.016,
+    "us_per_owned_row": 0.565
+   },
+   "32": {
+    "ids": 768,
+    "owned": 103,
+    "ms_med": 0.01536,
+    "ms_min": 0.01482,
+    "ms_p90": 0.01629,
+    "us_per_owned_row": 0.149
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 388,
+    "ms_med": 0.01542,
+    "ms_min": 0.01494,
+    "ms_p90": 0.01638,
+    "us_per_owned_row": 0.04
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1582,
+    "ms_med": 0.02141,
+    "ms_min": 0.02048,
+    "ms_p90": 0.02253,
+    "us_per_owned_row": 0.014
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6063,
+    "ms_med": 0.14794,
+    "ms_min": 0.14547,
+    "ms_p90": 0.1496,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24606,
+    "ms_med": 0.92979,
+    "ms_min": 0.92573,
+    "ms_p90": 0.93226,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g6_n1": {
+   "gpu": 6,
+   "node": 1,
+   "pattern": "per_rank_host",
+   "tp_rank": 6,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 2.3,
+   "register_s": 1.2,
+   "numa_maps": "7ffc30305000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 288004626,
+   "row_hi": 336005397,
+   "1": {
+    "ids": 24,
+    "owned": 1,
+    "ms_med": 0.01824,
+    "ms_min": 0.01539,
+    "ms_p90": 0.02746,
+    "us_per_owned_row": 18.24
+   },
+   "8": {
+    "ids": 192,
+    "owned": 20,
+    "ms_med": 0.01539,
+    "ms_min": 0.01446,
+    "ms_p90": 0.01622,
+    "us_per_owned_row": 0.77
+   },
+   "32": {
+    "ids": 768,
+    "owned": 82,
+    "ms_med": 0.01546,
+    "ms_min": 0.01491,
+    "ms_p90": 0.01715,
+    "us_per_owned_row": 0.188
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 354,
+    "ms_med": 0.01552,
+    "ms_min": 0.0151,
+    "ms_p90": 0.01613,
+    "us_per_owned_row": 0.044
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1502,
+    "ms_med": 0.02038,
+    "ms_min": 0.02026,
+    "ms_p90": 0.02118,
+    "us_per_owned_row": 0.014
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6197,
+    "ms_med": 0.15043,
+    "ms_min": 0.14848,
+    "ms_p90": 0.15402,
+    "us_per_owned_row": 0.024
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24245,
+    "ms_med": 0.91869,
+    "ms_min": 0.91606,
+    "ms_p90": 0.92099,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "per_rank_host_g7_n1": {
+   "gpu": 7,
+   "node": 1,
+   "pattern": "per_rank_host",
+   "tp_rank": 7,
+   "host_bytes": 12672203544,
+   "rows": 48000771,
+   "register_err": 0,
+   "prefault_s": 1.1,
+   "register_s": 0.3,
+   "numa_maps": "7fff657f4000 default",
+   "placement": {},
+   "anon_huge_kb": 12374016,
+   "row_lo": 336005397,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 5,
+    "ms_med": 0.01837,
+    "ms_min": 0.0151,
+    "ms_p90": 0.02646,
+    "us_per_owned_row": 3.674
+   },
+   "8": {
+    "ids": 192,
+    "owned": 18,
+    "ms_med": 0.0153,
+    "ms_min": 0.01437,
+    "ms_p90": 0.0168,
+    "us_per_owned_row": 0.85
+   },
+   "32": {
+    "ids": 768,
+    "owned": 87,
+    "ms_med": 0.01536,
+    "ms_min": 0.01475,
+    "ms_p90": 0.01693,
+    "us_per_owned_row": 0.177
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 378,
+    "ms_med": 0.01504,
+    "ms_min": 0.01453,
+    "ms_p90": 0.01565,
+    "us_per_owned_row": 0.04
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1533,
+    "ms_med": 0.02067,
+    "ms_min": 0.01962,
+    "ms_p90": 0.02166,
+    "us_per_owned_row": 0.013
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6078,
+    "ms_med": 0.1496,
+    "ms_min": 0.1465,
+    "ms_p90": 0.1513,
+    "us_per_owned_row": 0.025
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24567,
+    "ms_med": 0.93389,
+    "ms_min": 0.92998,
+    "ms_p90": 0.93648,
+    "us_per_owned_row": 0.038
+   }
+  },
+  "shared_host_g0_n0": {
+   "gpu": 0,
+   "node": 0,
+   "pattern": "shared_host",
+   "tp_rank": 0,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 298.3,
+   "register_s": 4.2,
+   "numa_maps": "7ffd38660000 default",
+   "placement": {},
+   "anon_huge_kb": 98824192,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01882,
+    "ms_min": 0.01514,
+    "ms_p90": 0.0273,
+    "us_per_owned_row": 0.784
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01542,
+    "ms_min": 0.01478,
+    "ms_p90": 0.01747,
+    "us_per_owned_row": 0.08
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01725,
+    "ms_min": 0.01629,
+    "ms_p90": 0.0175,
+    "us_per_owned_row": 0.022
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02947,
+    "ms_min": 0.02867,
+    "ms_p90": 0.03072,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.4079,
+    "ms_min": 0.40582,
+    "ms_p90": 0.40947,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.68438,
+    "ms_min": 1.6832,
+    "ms_p90": 1.68704,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.81901,
+    "ms_min": 9.8121,
+    "ms_p90": 9.8247,
+    "us_per_owned_row": 0.05
+   }
+  },
+  "shared_host_g1_n0": {
+   "gpu": 1,
+   "node": 0,
+   "pattern": "shared_host",
+   "tp_rank": 1,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 299.1,
+   "register_s": 3.2,
+   "numa_maps": "7ffda1bf6000 default",
+   "placement": {},
+   "anon_huge_kb": 98748416,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01789,
+    "ms_min": 0.01542,
+    "ms_p90": 0.0279,
+    "us_per_owned_row": 0.745
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01558,
+    "ms_min": 0.01504,
+    "ms_p90": 0.01734,
+    "us_per_owned_row": 0.081
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01738,
+    "ms_min": 0.01667,
+    "ms_p90": 0.01856,
+    "us_per_owned_row": 0.023
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02963,
+    "ms_min": 0.02867,
+    "ms_p90": 0.03085,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.39616,
+    "ms_min": 0.39517,
+    "ms_p90": 0.39834,
+    "us_per_owned_row": 0.032
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.63722,
+    "ms_min": 1.6353,
+    "ms_p90": 1.64003,
+    "us_per_owned_row": 0.033
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.62963,
+    "ms_min": 9.6231,
+    "ms_p90": 9.63638,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g2_n0": {
+   "gpu": 2,
+   "node": 0,
+   "pattern": "shared_host",
+   "tp_rank": 2,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 299.0,
+   "register_s": 3.4,
+   "numa_maps": "7ffe4618d000 default",
+   "placement": {},
+   "anon_huge_kb": 98772992,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01891,
+    "ms_min": 0.01539,
+    "ms_p90": 0.02778,
+    "us_per_owned_row": 0.788
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01597,
+    "ms_min": 0.01523,
+    "ms_p90": 0.01747,
+    "us_per_owned_row": 0.083
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01718,
+    "ms_min": 0.01642,
+    "ms_p90": 0.01754,
+    "us_per_owned_row": 0.022
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02976,
+    "ms_min": 0.0287,
+    "ms_p90": 0.03123,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.40147,
+    "ms_min": 0.40006,
+    "ms_p90": 0.40346,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.65795,
+    "ms_min": 1.65536,
+    "ms_p90": 1.66003,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.71434,
+    "ms_min": 9.70704,
+    "ms_p90": 9.7185,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g3_n0": {
+   "gpu": 3,
+   "node": 0,
+   "pattern": "shared_host",
+   "tp_rank": 3,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 298.2,
+   "register_s": 4.0,
+   "numa_maps": "7fff91fe3000 default",
+   "placement": {},
+   "anon_huge_kb": 98842624,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01859,
+    "ms_min": 0.01507,
+    "ms_p90": 0.02758,
+    "us_per_owned_row": 0.775
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.0153,
+    "ms_min": 0.01475,
+    "ms_p90": 0.0169,
+    "us_per_owned_row": 0.08
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.0167,
+    "ms_min": 0.01638,
+    "ms_p90": 0.01763,
+    "us_per_owned_row": 0.022
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02979,
+    "ms_min": 0.02867,
+    "ms_p90": 0.03075,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.39565,
+    "ms_min": 0.39306,
+    "ms_p90": 0.39651,
+    "us_per_owned_row": 0.032
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.63104,
+    "ms_min": 1.63002,
+    "ms_p90": 1.63667,
+    "us_per_owned_row": 0.033
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.61104,
+    "ms_min": 9.60086,
+    "ms_p90": 9.616,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g4_n0": {
+   "gpu": 4,
+   "node": 0,
+   "pattern": "shared_host",
+   "tp_rank": 4,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 299.1,
+   "register_s": 3.1,
+   "numa_maps": "7ffee85f5000 default",
+   "placement": {},
+   "anon_huge_kb": 98816000,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01971,
+    "ms_min": 0.01542,
+    "ms_p90": 0.02704,
+    "us_per_owned_row": 0.821
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01587,
+    "ms_min": 0.01533,
+    "ms_p90": 0.0185,
+    "us_per_owned_row": 0.083
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01702,
+    "ms_min": 0.01674,
+    "ms_p90": 0.01811,
+    "us_per_owned_row": 0.022
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02941,
+    "ms_min": 0.02915,
+    "ms_p90": 0.0312,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.40186,
+    "ms_min": 0.39968,
+    "ms_p90": 0.40269,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.65546,
+    "ms_min": 1.65299,
+    "ms_p90": 1.65862,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.69971,
+    "ms_min": 9.69354,
+    "ms_p90": 9.70595,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g5_n0": {
+   "gpu": 5,
+   "node": 0,
+   "pattern": "shared_host",
+   "tp_rank": 5,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 303.7,
+   "register_s": 6.9,
+   "numa_maps": "7fff1b11e000 default",
+   "placement": {},
+   "anon_huge_kb": 98828288,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01949,
+    "ms_min": 0.01562,
+    "ms_p90": 0.02762,
+    "us_per_owned_row": 0.812
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01597,
+    "ms_min": 0.01539,
+    "ms_p90": 0.01766,
+    "us_per_owned_row": 0.083
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01773,
+    "ms_min": 0.0168,
+    "ms_p90": 0.01862,
+    "us_per_owned_row": 0.023
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.03014,
+    "ms_min": 0.02877,
+    "ms_p90": 0.0312,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.40179,
+    "ms_min": 0.39971,
+    "ms_p90": 0.40269,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.65798,
+    "ms_min": 1.65654,
+    "ms_p90": 1.66208,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.72125,
+    "ms_min": 9.71302,
+    "ms_p90": 9.72458,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g6_n0": {
+   "gpu": 6,
+   "node": 0,
+   "pattern": "shared_host",
+   "tp_rank": 6,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 303.7,
+   "register_s": 7.1,
+   "numa_maps": "7fff717fd000 default",
+   "placement": {},
+   "anon_huge_kb": 98805760,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01968,
+    "ms_min": 0.01574,
+    "ms_p90": 0.02832,
+    "us_per_owned_row": 0.82
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.016,
+    "ms_min": 0.01542,
+    "ms_p90": 0.01782,
+    "us_per_owned_row": 0.083
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01773,
+    "ms_min": 0.01674,
+    "ms_p90": 0.01818,
+    "us_per_owned_row": 0.023
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02982,
+    "ms_min": 0.02909,
+    "ms_p90": 0.03126,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.40058,
+    "ms_min": 0.39984,
+    "ms_p90": 0.40189,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.65344,
+    "ms_min": 1.65126,
+    "ms_p90": 1.65501,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.69507,
+    "ms_min": 9.68624,
+    "ms_p90": 9.69837,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g7_n0": {
+   "gpu": 7,
+   "node": 0,
+   "pattern": "shared_host",
+   "tp_rank": 7,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 294.4,
+   "register_s": 2.4,
+   "numa_maps": "7ffd48de3000 default",
+   "placement": {},
+   "anon_huge_kb": 98846720,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.0191,
+    "ms_min": 0.01552,
+    "ms_p90": 0.02659,
+    "us_per_owned_row": 0.796
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01603,
+    "ms_min": 0.01549,
+    "ms_p90": 0.01875,
+    "us_per_owned_row": 0.083
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01738,
+    "ms_min": 0.01667,
+    "ms_p90": 0.01789,
+    "us_per_owned_row": 0.023
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02925,
+    "ms_min": 0.02906,
+    "ms_p90": 0.03117,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.40768,
+    "ms_min": 0.40589,
+    "ms_p90": 0.40832,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.68038,
+    "ms_min": 1.67642,
+    "ms_p90": 1.68282,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.8056,
+    "ms_min": 9.8007,
+    "ms_p90": 9.81277,
+    "us_per_owned_row": 0.05
+   }
+  },
+  "shared_host_g0_n1": {
+   "gpu": 0,
+   "node": 1,
+   "pattern": "shared_host",
+   "tp_rank": 0,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 511.5,
+   "register_s": 1.8,
+   "numa_maps": "7ffc713f8000 default",
+   "placement": {},
+   "anon_huge_kb": 99000320,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01814,
+    "ms_min": 0.01523,
+    "ms_p90": 0.02739,
+    "us_per_owned_row": 0.756
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01574,
+    "ms_min": 0.01523,
+    "ms_p90": 0.01744,
+    "us_per_owned_row": 0.082
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01709,
+    "ms_min": 0.0168,
+    "ms_p90": 0.01805,
+    "us_per_owned_row": 0.022
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02979,
+    "ms_min": 0.02886,
+    "ms_p90": 0.03104,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.40816,
+    "ms_min": 0.40752,
+    "ms_p90": 0.41002,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.68461,
+    "ms_min": 1.68266,
+    "ms_p90": 1.68829,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.82022,
+    "ms_min": 9.81037,
+    "ms_p90": 9.82522,
+    "us_per_owned_row": 0.05
+   }
+  },
+  "shared_host_g1_n1": {
+   "gpu": 1,
+   "node": 1,
+   "pattern": "shared_host",
+   "tp_rank": 1,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 244.1,
+   "register_s": 1.4,
+   "numa_maps": "7ffe85328000 default",
+   "placement": {},
+   "anon_huge_kb": 99000320,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01882,
+    "ms_min": 0.01578,
+    "ms_p90": 0.02714,
+    "us_per_owned_row": 0.784
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01626,
+    "ms_min": 0.01578,
+    "ms_p90": 0.01814,
+    "us_per_owned_row": 0.085
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01786,
+    "ms_min": 0.01741,
+    "ms_p90": 0.01859,
+    "us_per_owned_row": 0.023
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.03011,
+    "ms_min": 0.02896,
+    "ms_p90": 0.03162,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.39728,
+    "ms_min": 0.39453,
+    "ms_p90": 0.39878,
+    "us_per_owned_row": 0.032
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.63869,
+    "ms_min": 1.636,
+    "ms_p90": 1.64227,
+    "us_per_owned_row": 0.033
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.62922,
+    "ms_min": 9.61795,
+    "ms_p90": 9.63354,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g2_n1": {
+   "gpu": 2,
+   "node": 1,
+   "pattern": "shared_host",
+   "tp_rank": 2,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 539.4,
+   "register_s": 1.3,
+   "numa_maps": "7ffef6925000 default",
+   "placement": {},
+   "anon_huge_kb": 99000320,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01907,
+    "ms_min": 0.016,
+    "ms_p90": 0.02755,
+    "us_per_owned_row": 0.795
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01616,
+    "ms_min": 0.01546,
+    "ms_p90": 0.01834,
+    "us_per_owned_row": 0.084
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01763,
+    "ms_min": 0.01632,
+    "ms_p90": 0.01859,
+    "us_per_owned_row": 0.023
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02918,
+    "ms_min": 0.0289,
+    "ms_p90": 0.03101,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.40106,
+    "ms_min": 0.39984,
+    "ms_p90": 0.40285,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.65728,
+    "ms_min": 1.65472,
+    "ms_p90": 1.65814,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.71251,
+    "ms_min": 9.70582,
+    "ms_p90": 9.71654,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g3_n1": {
+   "gpu": 3,
+   "node": 1,
+   "pattern": "shared_host",
+   "tp_rank": 3,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 447.3,
+   "register_s": 1.3,
+   "numa_maps": "7fffc9e29000 default",
+   "placement": {},
+   "anon_huge_kb": 99000320,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01949,
+    "ms_min": 0.01597,
+    "ms_p90": 0.02774,
+    "us_per_owned_row": 0.812
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01581,
+    "ms_min": 0.01507,
+    "ms_p90": 0.01763,
+    "us_per_owned_row": 0.082
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01789,
+    "ms_min": 0.0167,
+    "ms_p90": 0.0183,
+    "us_per_owned_row": 0.023
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02928,
+    "ms_min": 0.02893,
+    "ms_p90": 0.03114,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.39578,
+    "ms_min": 0.39334,
+    "ms_p90": 0.39693,
+    "us_per_owned_row": 0.032
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.63107,
+    "ms_min": 1.62918,
+    "ms_p90": 1.63405,
+    "us_per_owned_row": 0.033
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.59958,
+    "ms_min": 9.59312,
+    "ms_p90": 9.60912,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g4_n1": {
+   "gpu": 4,
+   "node": 1,
+   "pattern": "shared_host",
+   "tp_rank": 4,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 542.7,
+   "register_s": 2.6,
+   "numa_maps": "7ffd0cfd6000 default",
+   "placement": {},
+   "anon_huge_kb": 99000320,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01766,
+    "ms_min": 0.01539,
+    "ms_p90": 0.02765,
+    "us_per_owned_row": 0.736
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01578,
+    "ms_min": 0.01504,
+    "ms_p90": 0.01824,
+    "us_per_owned_row": 0.082
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01734,
+    "ms_min": 0.01638,
+    "ms_p90": 0.01834,
+    "us_per_owned_row": 0.023
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.03056,
+    "ms_min": 0.0287,
+    "ms_p90": 0.03091,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.40144,
+    "ms_min": 0.3991,
+    "ms_p90": 0.40227,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.65558,
+    "ms_min": 1.65504,
+    "ms_p90": 1.65939,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.70448,
+    "ms_min": 9.69754,
+    "ms_p90": 9.71152,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g5_n1": {
+   "gpu": 5,
+   "node": 1,
+   "pattern": "shared_host",
+   "tp_rank": 5,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 542.1,
+   "register_s": 3.4,
+   "numa_maps": "7ffc51332000 default",
+   "placement": {},
+   "anon_huge_kb": 99000320,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01827,
+    "ms_min": 0.01504,
+    "ms_p90": 0.02774,
+    "us_per_owned_row": 0.761
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01526,
+    "ms_min": 0.01472,
+    "ms_p90": 0.01786,
+    "us_per_owned_row": 0.079
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01731,
+    "ms_min": 0.01629,
+    "ms_p90": 0.01782,
+    "us_per_owned_row": 0.023
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.03059,
+    "ms_min": 0.0288,
+    "ms_p90": 0.03078,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.4033,
+    "ms_min": 0.40035,
+    "ms_p90": 0.40512,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.6592,
+    "ms_min": 1.65709,
+    "ms_p90": 1.66173,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.71571,
+    "ms_min": 9.70544,
+    "ms_p90": 9.71862,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g6_n1": {
+   "gpu": 6,
+   "node": 1,
+   "pattern": "shared_host",
+   "tp_rank": 6,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 508.3,
+   "register_s": 1.3,
+   "numa_maps": "7ffcbebfa000 default",
+   "placement": {},
+   "anon_huge_kb": 99000320,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.01856,
+    "ms_min": 0.01536,
+    "ms_p90": 0.02762,
+    "us_per_owned_row": 0.773
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01584,
+    "ms_min": 0.0152,
+    "ms_p90": 0.01731,
+    "us_per_owned_row": 0.082
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01731,
+    "ms_min": 0.0169,
+    "ms_p90": 0.01818,
+    "us_per_owned_row": 0.023
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.03043,
+    "ms_min": 0.02934,
+    "ms_p90": 0.03072,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.40096,
+    "ms_min": 0.39955,
+    "ms_p90": 0.40227,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.65386,
+    "ms_min": 1.6511,
+    "ms_p90": 1.656,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.69792,
+    "ms_min": 9.69018,
+    "ms_p90": 9.70253,
+    "us_per_owned_row": 0.049
+   }
+  },
+  "shared_host_g7_n1": {
+   "gpu": 7,
+   "node": 1,
+   "pattern": "shared_host",
+   "tp_rank": 7,
+   "host_bytes": 101377628352,
+   "rows": 384006168,
+   "register_err": 0,
+   "prefault_s": 542.9,
+   "register_s": 2.3,
+   "numa_maps": "7ffe079e2000 default",
+   "placement": {},
+   "anon_huge_kb": 99000320,
+   "row_lo": 0,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 24,
+    "ms_med": 0.0191,
+    "ms_min": 0.01533,
+    "ms_p90": 0.02861,
+    "us_per_owned_row": 0.796
+   },
+   "8": {
+    "ids": 192,
+    "owned": 192,
+    "ms_med": 0.01568,
+    "ms_min": 0.01507,
+    "ms_p90": 0.01718,
+    "us_per_owned_row": 0.082
+   },
+   "32": {
+    "ids": 768,
+    "owned": 768,
+    "ms_med": 0.01725,
+    "ms_min": 0.01622,
+    "ms_p90": 0.01802,
+    "us_per_owned_row": 0.022
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 3072,
+    "ms_med": 0.02989,
+    "ms_min": 0.02864,
+    "ms_p90": 0.03123,
+    "us_per_owned_row": 0.01
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 12288,
+    "ms_med": 0.40624,
+    "ms_min": 0.40358,
+    "ms_p90": 0.40755,
+    "us_per_owned_row": 0.033
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 49152,
+    "ms_med": 1.67814,
+    "ms_min": 1.67587,
+    "ms_p90": 1.68064,
+    "us_per_owned_row": 0.034
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 196608,
+    "ms_med": 9.79709,
+    "ms_min": 9.78995,
+    "ms_p90": 9.8008,
+    "us_per_owned_row": 0.05
+   }
+  },
+  "per_rank_device_g0_n-1": {
+   "gpu": 0,
+   "node": -1,
+   "pattern": "per_rank_device",
+   "tp_rank": 0,
+   "setup_s": 1.8,
+   "row_lo": 0,
+   "row_hi": 48000771,
+   "1": {
+    "ids": 24,
+    "owned": 2,
+    "ms_med": 0.01878,
+    "ms_min": 0.01661,
+    "ms_p90": 0.02765,
+    "us_per_owned_row": 9.392
+   },
+   "8": {
+    "ids": 192,
+    "owned": 31,
+    "ms_med": 0.01635,
+    "ms_min": 0.01555,
+    "ms_p90": 0.01699,
+    "us_per_owned_row": 0.527
+   },
+   "32": {
+    "ids": 768,
+    "owned": 100,
+    "ms_med": 0.01632,
+    "ms_min": 0.01558,
+    "ms_p90": 0.01667,
+    "us_per_owned_row": 0.163
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 410,
+    "ms_med": 0.01632,
+    "ms_min": 0.01578,
+    "ms_p90": 0.01686,
+    "us_per_owned_row": 0.04
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1578,
+    "ms_med": 0.01779,
+    "ms_min": 0.01741,
+    "ms_p90": 0.01853,
+    "us_per_owned_row": 0.011
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6191,
+    "ms_med": 0.0367,
+    "ms_min": 0.03581,
+    "ms_p90": 0.03898,
+    "us_per_owned_row": 0.006
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24614,
+    "ms_med": 0.13706,
+    "ms_min": 0.1352,
+    "ms_p90": 0.1383,
+    "us_per_owned_row": 0.006
+   }
+  },
+  "per_rank_device_g1_n-1": {
+   "gpu": 1,
+   "node": -1,
+   "pattern": "per_rank_device",
+   "tp_rank": 1,
+   "setup_s": 1.8,
+   "row_lo": 48000771,
+   "row_hi": 96001542,
+   "1": {
+    "ids": 24,
+    "owned": 4,
+    "ms_med": 0.01885,
+    "ms_min": 0.01677,
+    "ms_p90": 0.03101,
+    "us_per_owned_row": 4.712
+   },
+   "8": {
+    "ids": 192,
+    "owned": 25,
+    "ms_med": 0.01638,
+    "ms_min": 0.01562,
+    "ms_p90": 0.01744,
+    "us_per_owned_row": 0.655
+   },
+   "32": {
+    "ids": 768,
+    "owned": 100,
+    "ms_med": 0.01645,
+    "ms_min": 0.0159,
+    "ms_p90": 0.01709,
+    "us_per_owned_row": 0.164
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 379,
+    "ms_med": 0.01635,
+    "ms_min": 0.01584,
+    "ms_p90": 0.01802,
+    "us_per_owned_row": 0.043
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1473,
+    "ms_med": 0.0183,
+    "ms_min": 0.01744,
+    "ms_p90": 0.01866,
+    "us_per_owned_row": 0.012
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6106,
+    "ms_med": 0.03501,
+    "ms_min": 0.03389,
+    "ms_p90": 0.03702,
+    "us_per_owned_row": 0.006
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24650,
+    "ms_med": 0.13549,
+    "ms_min": 0.13466,
+    "ms_p90": 0.13712,
+    "us_per_owned_row": 0.005
+   }
+  },
+  "per_rank_device_g2_n-1": {
+   "gpu": 2,
+   "node": -1,
+   "pattern": "per_rank_device",
+   "tp_rank": 2,
+   "setup_s": 1.8,
+   "row_lo": 96001542,
+   "row_hi": 144002313,
+   "1": {
+    "ids": 24,
+    "owned": 4,
+    "ms_med": 0.01744,
+    "ms_min": 0.01546,
+    "ms_p90": 0.02765,
+    "us_per_owned_row": 4.36
+   },
+   "8": {
+    "ids": 192,
+    "owned": 28,
+    "ms_med": 0.01533,
+    "ms_min": 0.01491,
+    "ms_p90": 0.01642,
+    "us_per_owned_row": 0.547
+   },
+   "32": {
+    "ids": 768,
+    "owned": 86,
+    "ms_med": 0.01552,
+    "ms_min": 0.01498,
+    "ms_p90": 0.01632,
+    "us_per_owned_row": 0.18
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 408,
+    "ms_med": 0.01546,
+    "ms_min": 0.01494,
+    "ms_p90": 0.01632,
+    "us_per_owned_row": 0.038
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1577,
+    "ms_med": 0.0175,
+    "ms_min": 0.01616,
+    "ms_p90": 0.0185,
+    "us_per_owned_row": 0.011
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6185,
+    "ms_med": 0.03574,
+    "ms_min": 0.03459,
+    "ms_p90": 0.03715,
+    "us_per_owned_row": 0.006
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24503,
+    "ms_med": 0.13568,
+    "ms_min": 0.13373,
+    "ms_p90": 0.1367,
+    "us_per_owned_row": 0.006
+   }
+  },
+  "per_rank_device_g3_n-1": {
+   "gpu": 3,
+   "node": -1,
+   "pattern": "per_rank_device",
+   "tp_rank": 3,
+   "setup_s": 1.8,
+   "row_lo": 144002313,
+   "row_hi": 192003084,
+   "1": {
+    "ids": 24,
+    "owned": 5,
+    "ms_med": 0.01878,
+    "ms_min": 0.01603,
+    "ms_p90": 0.03008,
+    "us_per_owned_row": 3.757
+   },
+   "8": {
+    "ids": 192,
+    "owned": 27,
+    "ms_med": 0.01603,
+    "ms_min": 0.01539,
+    "ms_p90": 0.01702,
+    "us_per_owned_row": 0.594
+   },
+   "32": {
+    "ids": 768,
+    "owned": 102,
+    "ms_med": 0.0159,
+    "ms_min": 0.01542,
+    "ms_p90": 0.01635,
+    "us_per_owned_row": 0.156
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 345,
+    "ms_med": 0.01616,
+    "ms_min": 0.01558,
+    "ms_p90": 0.0167,
+    "us_per_owned_row": 0.047
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1607,
+    "ms_med": 0.01792,
+    "ms_min": 0.01754,
+    "ms_p90": 0.01862,
+    "us_per_owned_row": 0.011
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6023,
+    "ms_med": 0.03632,
+    "ms_min": 0.03485,
+    "ms_p90": 0.03693,
+    "us_per_owned_row": 0.006
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24476,
+    "ms_med": 0.13501,
+    "ms_min": 0.13389,
+    "ms_p90": 0.13638,
+    "us_per_owned_row": 0.006
+   }
+  },
+  "per_rank_device_g4_n-1": {
+   "gpu": 4,
+   "node": -1,
+   "pattern": "per_rank_device",
+   "tp_rank": 4,
+   "setup_s": 1.8,
+   "row_lo": 192003084,
+   "row_hi": 240003855,
+   "1": {
+    "ids": 24,
+    "owned": 3,
+    "ms_med": 0.01786,
+    "ms_min": 0.01574,
+    "ms_p90": 0.02781,
+    "us_per_owned_row": 5.952
+   },
+   "8": {
+    "ids": 192,
+    "owned": 23,
+    "ms_med": 0.01574,
+    "ms_min": 0.0152,
+    "ms_p90": 0.01696,
+    "us_per_owned_row": 0.685
+   },
+   "32": {
+    "ids": 768,
+    "owned": 98,
+    "ms_med": 0.01539,
+    "ms_min": 0.01498,
+    "ms_p90": 0.01638,
+    "us_per_owned_row": 0.157
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 371,
+    "ms_med": 0.01562,
+    "ms_min": 0.01494,
+    "ms_p90": 0.01651,
+    "us_per_owned_row": 0.042
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1594,
+    "ms_med": 0.01741,
+    "ms_min": 0.01658,
+    "ms_p90": 0.01885,
+    "us_per_owned_row": 0.011
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6168,
+    "ms_med": 0.03581,
+    "ms_min": 0.0351,
+    "ms_p90": 0.03696,
+    "us_per_owned_row": 0.006
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24744,
+    "ms_med": 0.1361,
+    "ms_min": 0.1343,
+    "ms_p90": 0.1375,
+    "us_per_owned_row": 0.006
+   }
+  },
+  "per_rank_device_g5_n-1": {
+   "gpu": 5,
+   "node": -1,
+   "pattern": "per_rank_device",
+   "tp_rank": 5,
+   "setup_s": 1.8,
+   "row_lo": 240003855,
+   "row_hi": 288004626,
+   "1": {
+    "ids": 24,
+    "owned": 6,
+    "ms_med": 0.01792,
+    "ms_min": 0.01552,
+    "ms_p90": 0.02765,
+    "us_per_owned_row": 2.987
+   },
+   "8": {
+    "ids": 192,
+    "owned": 27,
+    "ms_med": 0.01555,
+    "ms_min": 0.01504,
+    "ms_p90": 0.0167,
+    "us_per_owned_row": 0.576
+   },
+   "32": {
+    "ids": 768,
+    "owned": 103,
+    "ms_med": 0.01565,
+    "ms_min": 0.01517,
+    "ms_p90": 0.01632,
+    "us_per_owned_row": 0.152
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 388,
+    "ms_med": 0.01571,
+    "ms_min": 0.01517,
+    "ms_p90": 0.01632,
+    "us_per_owned_row": 0.04
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1582,
+    "ms_med": 0.01776,
+    "ms_min": 0.01674,
+    "ms_p90": 0.01824,
+    "us_per_owned_row": 0.011
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6063,
+    "ms_med": 0.03619,
+    "ms_min": 0.03517,
+    "ms_p90": 0.03699,
+    "us_per_owned_row": 0.006
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24606,
+    "ms_med": 0.13616,
+    "ms_min": 0.13414,
+    "ms_p90": 0.13686,
+    "us_per_owned_row": 0.006
+   }
+  },
+  "per_rank_device_g6_n-1": {
+   "gpu": 6,
+   "node": -1,
+   "pattern": "per_rank_device",
+   "tp_rank": 6,
+   "setup_s": 1.8,
+   "row_lo": 288004626,
+   "row_hi": 336005397,
+   "1": {
+    "ids": 24,
+    "owned": 1,
+    "ms_med": 0.01856,
+    "ms_min": 0.01677,
+    "ms_p90": 0.02714,
+    "us_per_owned_row": 18.56
+   },
+   "8": {
+    "ids": 192,
+    "owned": 20,
+    "ms_med": 0.01626,
+    "ms_min": 0.0151,
+    "ms_p90": 0.01712,
+    "us_per_owned_row": 0.813
+   },
+   "32": {
+    "ids": 768,
+    "owned": 82,
+    "ms_med": 0.01606,
+    "ms_min": 0.01542,
+    "ms_p90": 0.0183,
+    "us_per_owned_row": 0.196
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 354,
+    "ms_med": 0.01626,
+    "ms_min": 0.01568,
+    "ms_p90": 0.01661,
+    "us_per_owned_row": 0.046
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1502,
+    "ms_med": 0.0175,
+    "ms_min": 0.01706,
+    "ms_p90": 0.01811,
+    "us_per_owned_row": 0.012
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6197,
+    "ms_med": 0.03613,
+    "ms_min": 0.03552,
+    "ms_p90": 0.03875,
+    "us_per_owned_row": 0.006
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24245,
+    "ms_med": 0.136,
+    "ms_min": 0.13386,
+    "ms_p90": 0.13779,
+    "us_per_owned_row": 0.006
+   }
+  },
+  "per_rank_device_g7_n-1": {
+   "gpu": 7,
+   "node": -1,
+   "pattern": "per_rank_device",
+   "tp_rank": 7,
+   "setup_s": 1.8,
+   "row_lo": 336005397,
+   "row_hi": 384006168,
+   "1": {
+    "ids": 24,
+    "owned": 5,
+    "ms_med": 0.0184,
+    "ms_min": 0.01587,
+    "ms_p90": 0.02826,
+    "us_per_owned_row": 3.68
+   },
+   "8": {
+    "ids": 192,
+    "owned": 18,
+    "ms_med": 0.01584,
+    "ms_min": 0.01491,
+    "ms_p90": 0.01702,
+    "us_per_owned_row": 0.88
+   },
+   "32": {
+    "ids": 768,
+    "owned": 87,
+    "ms_med": 0.01587,
+    "ms_min": 0.01523,
+    "ms_p90": 0.01658,
+    "us_per_owned_row": 0.182
+   },
+   "128": {
+    "ids": 3072,
+    "owned": 378,
+    "ms_med": 0.01587,
+    "ms_min": 0.01549,
+    "ms_p90": 0.01638,
+    "us_per_owned_row": 0.042
+   },
+   "512": {
+    "ids": 12288,
+    "owned": 1533,
+    "ms_med": 0.01763,
+    "ms_min": 0.01661,
+    "ms_p90": 0.01891,
+    "us_per_owned_row": 0.012
+   },
+   "2048": {
+    "ids": 49152,
+    "owned": 6078,
+    "ms_med": 0.03632,
+    "ms_min": 0.03488,
+    "ms_p90": 0.03811,
+    "us_per_owned_row": 0.006
+   },
+   "8192": {
+    "ids": 196608,
+    "owned": 24567,
+    "ms_med": 0.13677,
+    "ms_min": 0.13542,
+    "ms_p90": 0.13779,
+    "us_per_owned_row": 0.006
+   }
+  }
+ }
+}

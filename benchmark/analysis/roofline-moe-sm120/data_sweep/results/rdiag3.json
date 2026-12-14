@@ -1,0 +1,360 @@
+{
+ "kernels": {
+  "sm12x_mxfp8_sig": "(a_q, a_scale, b_q, b_scale, m_indptr, out_dtype: torch.dtype = torch.bfloat16, tile=None, epi=None, tune=None, enable_pdl: bool = False) -> torch.Tensor",
+  "b12x_sig": "(x: torch.Tensor, w1_weight: torch.Tensor, w1_weight_sf: torch.Tensor, w2_weight: torch.Tensor, w2_weight_sf: torch.Tensor, token_selected_experts: torch.Tensor, token_final_scales: torch.Tensor, num_experts: int, top_k: int, *, w1_alpha: torch.Tensor, w2_alpha: torch.Tensor, fc2_input_scale: Optional[torch.Tensor] = None, input_global_scale: Optional[torch.Tensor] = None, num_local_experts: Optional[int] = None, expert_map: Optional[torch.Tensor] = None, output: Optional[torch.Tensor] = None, output_dtype: torch.dtype = torch.bfloat16, activation: str = 'silu', swiglu_alpha: float = 1.702, swiglu_beta: float = 1.0, swiglu_limit: Optional[float] = None, activation_precision: str = 'fp4', quant_mode: Optional[str] = None, source_format: str = 'modelopt') -> torch.Tensor"
+ },
+ "cases": [
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.32869,
+   "bad_rows": 512,
+   "finite": true,
+   "T": 128,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.32869,
+   "bad_rows": 512,
+   "finite": true,
+   "T": 128,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.57458,
+   "bad_rows": 512,
+   "finite": true,
+   "T": 128,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.57458,
+   "bad_rows": 512,
+   "finite": true,
+   "T": 128,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.32869,
+   "bad_rows": 512,
+   "finite": true,
+   "T": 128,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.32869,
+   "bad_rows": 512,
+   "finite": true,
+   "T": 128,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.57458,
+   "bad_rows": 512,
+   "finite": true,
+   "T": 128,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.57458,
+   "bad_rows": 512,
+   "finite": true,
+   "T": 128,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.32866,
+   "bad_rows": 1024,
+   "finite": true,
+   "T": 256,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.32866,
+   "bad_rows": 1024,
+   "finite": true,
+   "T": 256,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.57546,
+   "bad_rows": 1024,
+   "finite": true,
+   "T": 256,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.57546,
+   "bad_rows": 1024,
+   "finite": true,
+   "T": 256,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.32866,
+   "bad_rows": 1024,
+   "finite": true,
+   "T": 256,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.32866,
+   "bad_rows": 1024,
+   "finite": true,
+   "T": 256,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": NaN,
+   "bad_rows": 1007,
+   "finite": false,
+   "T": 256,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": NaN,
+   "bad_rows": 993,
+   "finite": false,
+   "T": 256,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.3288,
+   "bad_rows": 2048,
+   "finite": true,
+   "T": 512,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.3288,
+   "bad_rows": 2048,
+   "finite": true,
+   "T": 512,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.46856,
+   "bad_rows": 2048,
+   "finite": true,
+   "T": 512,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.46856,
+   "bad_rows": 2048,
+   "finite": true,
+   "T": 512,
+   "fn": "_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.3288,
+   "bad_rows": 2048,
+   "finite": true,
+   "T": 512,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": 0.3288,
+   "bad_rows": 2048,
+   "finite": true,
+   "T": 512,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "col_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": NaN,
+   "bad_rows": 2026,
+   "finite": false,
+   "T": 512,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": false
+  },
+  {
+   "name": "mxfp4_grouped",
+   "error": "yangxue/roof142/venv/lib64/python3.11/site-packages/flashinfer/gemm/gemm_base.py\", line 13584, in _check_group_gemm_mxfp8_mxfp4_nt_groupwise_problem_size\n    raise ValueError(f\"tile_k must be 128, but got {tile_k}\")\nValueError: tile_k must be 128, but got 256\n"
+  },
+  {
+   "name": "mxfp4_grouped",
+   "rel": NaN,
+   "bad_rows": 2011,
+   "finite": false,
+   "T": 512,
+   "fn": "_mxfp8_mxfp4_nt_groupwise",
+   "a_scale": "row_major",
+   "tile_n": 128,
+   "tile_k": 128,
+   "swap_ab": true
+  },
+  {
+   "name": "sm12x_mxfp8_mxfp4",
+   "error": "1/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_mxfp8_mxfp4_gemm.py\", line 236, in _check_a_scale_granularity\n    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")\nValueError: a_scale K extent 160 != 10 implied by k=5120\n"
+  },
+  {
+   "name": "sm12x_mxfp8_mxfp4",
+   "error": "11/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_mxfp8_mxfp4_gemm.py\", line 236, in _check_a_scale_granularity\n    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")\nValueError: a_scale K extent 64 != 10 implied by k=5120\n"
+  },
+  {
+   "name": "sm12x_mxfp8_mxfp4",
+   "error": "1/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_mxfp8_mxfp4_gemm.py\", line 236, in _check_a_scale_granularity\n    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")\nValueError: a_scale K extent 160 != 10 implied by k=5120\n"
+  },
+  {
+   "name": "sm12x_mxfp8_mxfp4",
+   "error": "1/site-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/moe_mxfp8_mxfp4_gemm.py\", line 236, in _check_a_scale_granularity\n    raise ValueError(f\"a_scale K extent {got} != {want} implied by k={k}\")\nValueError: a_scale K extent 512 != 10 implied by k=5120\n"
+  }
+ ]
+}

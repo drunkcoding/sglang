@@ -1,0 +1,37 @@
+{
+ "change_kind": "configuration",
+ "summary": "DSV4.1 fp8: grouped-only kernel latency at T=1 11.17 ms; T>=1024 346 TFLOP/s. Fused MoE reaches 99% of roofline at T=1 and 37% at T>=1024. Numbers are valid: the first-pass mismatch was fc2-input saturation of the test data.",
+ "hypothesis": "Halving weight bytes should halve the memory-bound floor and roughly double the compute-bound slope.",
+ "benchmark": "tokens-per-expert sweep T in {1..2048}, 22 points; metric = cold-L2 median latency of one expert-FFN layer; roofline = max(bytes/B, FLOPs/P) with B, P measured",
+ "accuracy": "rel 0.014 vs e4m3-quantised reference once |fc2 input| < 448",
+ "code_locations": [
+  {
+   "path": "outputs/roofline-moe-142/kit/bench/roofbench/rdiag2.py",
+   "line_start": 1,
+   "line_end": 1,
+   "note": "part_b: saturation check"
+  }
+ ],
+ "commands": [
+  {
+   "label": "worker",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.worker",
+    "<model>",
+    "<dtype>",
+    "r0",
+    "c0"
+   ]
+  },
+  {
+   "label": "stage",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.sweep"
+   ]
+  }
+ ]
+}

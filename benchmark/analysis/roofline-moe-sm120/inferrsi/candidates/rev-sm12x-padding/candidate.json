@@ -1,0 +1,37 @@
+{
+  "candidate_id": "rev-sm12x-padding",
+  "run_id": "manual-sweep-20261214",
+  "round": 3,
+  "title": "Revisit: padding does not make cute_dsl_sm12x_moe_gemm_fp8 correct",
+  "details": {
+    "change_kind": "configuration",
+    "summary": "Rows, m_indptr and a_scale padded to multiples of 8/16/32/64/128: for E in {16,64,384}, T in {16,128} the last expert(s) still get wrong rows; kernel defect as called.",
+    "hypothesis": "Maybe the kernel needs tile-aligned rows or scale padding.",
+    "benchmark": "exact-representable operands; bad rows counted",
+    "accuracy": "INVALID",
+    "code_locations": [
+      {
+        "path": "outputs/roofline-moe-142/kit/bench/roofbench/rdiag.py",
+        "line_start": 1,
+        "line_end": 1,
+        "note": "part_a"
+      }
+    ],
+    "commands": [
+      {
+        "label": "stage",
+        "argv": [
+          "python",
+          "-m",
+          "[redacted]"
+        ]
+      }
+    ]
+  },
+  "profile_ref": {
+    "kind": "profile_ref",
+    "path": "profiles/roofline-baseline-20261214.json",
+    "state": "present",
+    "sha256": "abe1bf00aacb68cf7f53d33df876ef746417b8f24ba63b75d6c2fca9e570fd6e"
+  }
+}

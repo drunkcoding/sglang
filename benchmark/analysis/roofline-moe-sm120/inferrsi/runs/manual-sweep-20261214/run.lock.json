@@ -1,0 +1,42 @@
+{
+ "repo": "/data/home/leyangxue/roof142/bench (22.173.168.142, venv /data/home/leyangxue/roof142/venv)",
+ "baseline_command": [
+  "bash",
+  "/data/home/leyangxue/roof142/ctl.sh",
+  "run"
+ ],
+ "candidate_command": [],
+ "candidate_repo": null,
+ "repo_type": "microbenchmark",
+ "backend": "cuda",
+ "scenario": "external_benchmark",
+ "mode": "config",
+ "validation_command": null,
+ "metric_key": "latency_ms_cold_l2_median",
+ "metric_unit": "ms",
+ "comparison_scope": "external_command",
+ "direction": "minimize",
+ "repetitions": 20,
+ "min_improvement_pct": 0.0,
+ "max_minutes": 240.0,
+ "workload_id": "moe-expert-ffn-tokens-per-expert-sweep",
+ "model": "DeepSeek-V4.1-Flash-1017, Qwen4-35B-A3B",
+ "model_revision": "config.json read 2026-12-14 from .196 / .4",
+ "agent": "workbuddy-manual",
+ "device_ids": [
+  "GPU-e5f51851-7c3f-98a9-3243-785a8707a2c0",
+  "GPU-236e3771-80a9-4396-6c44-7cd2ee0a95c3",
+  "GPU-1fb445a5-034a-e751-6a32-26d9fb032c94",
+  "GPU-960cce7b-e077-0463-fdca-d6e498862505",
+  "GPU-c5593217-3e1e-8f47-6b55-1f0cde639a0b",
+  "GPU-cc548a1e-3e09-3a8f-ef49-cc4ac430ee50",
+  "GPU-c3bcba81-403a-ba0e-70d4-adee5c781003",
+  "GPU-b6dee52a-6626-4e72-01b7-3083fda7b03d"
+ ],
+ "revision": "",
+ "device": "NVIDIA RTX PRO 5000 72GB Blackwell (SM120) x8, no NVLink, PCIe P2P; torch 2.15.0+cu132, flashinfer-python 0.7.7, CUDA 13.2 toolkit for JIT",
+ "executor": "weterm-remote-gpu unified IOA execution API + MySQL job roofline-moe-142 / roofline-moe-142b",
+ "snapshot_id": "",
+ "output_dir": "runs",
+ "required_trial_checks": []
+}

@@ -1,0 +1,45 @@
+{
+ "change_kind": "configuration",
+ "summary": "EP8, d=5120: N<=16 tokens IPC all-reduce is 0.36x-0.30x of NCCL (24 us vs 75 us); ratio 0.77x at N=1024. EP4: 0.64x-0.62x at N<=16.",
+ "hypothesis": "Decode-size all-reduces (10 KB - few hundred KB) are where IPC latency matters.",
+ "benchmark": "N in {1..1024} tokens x d in {5120, 2048}; median over 30",
+ "accuracy": "latency only",
+ "code_locations": [
+  {
+   "path": "outputs/roofline-moe-142/kit/bench/roofbench/eptail.py",
+   "line_start": 1,
+   "line_end": 1,
+   "note": "small-message stage"
+  }
+ ],
+ "commands": [
+  {
+   "label": "rank",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.eprank",
+    "<world>",
+    "<rank>",
+    "<port>",
+    "<out.json>"
+   ]
+  },
+  {
+   "label": "stage",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.ep"
+   ]
+  },
+  {
+   "label": "stage",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.eptail"
+   ]
+  }
+ ]
+}

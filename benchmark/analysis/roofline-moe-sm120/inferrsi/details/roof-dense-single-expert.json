@@ -1,0 +1,37 @@
+{
+ "change_kind": "configuration",
+ "summary": "One expert, DSV4.1: bf16 79.9 us at T=1 -> 0.354 ms at T=1024 (75% of the single-expert roofline at T=1); fp8 51.2 us -> 0.219 ms (58%). Launch-bound at small T.",
+ "hypothesis": "Per-expert launches cannot amortise launch cost; the gap quantifies why grouped kernels are needed.",
+ "benchmark": "tokens-per-expert sweep T in {1..2048}, 22 points; metric = cold-L2 median latency of one expert-FFN layer; roofline = max(bytes/B, FLOPs/P) with B, P measured",
+ "accuracy": "reference is the same kernel",
+ "code_locations": [
+  {
+   "path": "outputs/roofline-moe-142/kit/bench/roofbench/worker.py",
+   "line_start": 1,
+   "line_end": 1,
+   "note": "Bench.ops"
+  }
+ ],
+ "commands": [
+  {
+   "label": "worker",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.worker",
+    "<model>",
+    "<dtype>",
+    "r0",
+    "c0"
+   ]
+  },
+  {
+   "label": "stage",
+   "argv": [
+    "python",
+    "-m",
+    "roofbench.sweep"
+   ]
+  }
+ ]
+}

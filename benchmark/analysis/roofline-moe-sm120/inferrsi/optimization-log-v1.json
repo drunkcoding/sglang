@@ -1,0 +1,432 @@
+{
+ "schema_version": 2,
+ "reviewed_by_caller": true,
+ "campaign_id": "roofline-moe-142-sm120",
+ "goal": {
+  "statement": "Establish a measured roofline for MoE expert FFN latency/throughput vs tokens-per-expert on 8x RTX PRO 5000 (SM120) for DeepSeek-V4.1-Flash and Qwen4-35B-A3B, and for FlashInfer PCIe-IPC EP variants, with every number either validated against a torch reference or labelled untrusted.",
+  "metric": "cold-L2 median latency (ms) of one expert-FFN layer per tokens-per-expert point; fraction of the measured roofline",
+  "baseline": "dense per-expert GEMM (torch.mm / torch._scaled_mm)",
+  "target": "no optimisation target; this is a characterisation baseline",
+  "constraints": [
+   "fake weights, no model quality gate",
+   "one GPU per experiment, 8 in parallel, plus a GPU-alone control",
+   "shared host: GPU claims through the MySQL job layer"
+  ]
+ },
+ "knowledge": [],
+ "search_space": {
+  "state": "partial",
+  "missing_reason": "No InferRSI knowledge retrieval was run; kernel behaviour was established from FlashInfer 0.7.7 source and on-device checks. The search space lists the kernels/variants actually tried or pruned.",
+  "dimensions": [
+   {
+    "id": "kernel.bf16_grouped",
+    "name": "bf16 grouped GEMM",
+    "options": [
+     {
+      "id": "ragged_bmm_cutile",
+      "description": "flashinfer.gemm.ragged_bmm",
+      "status": "tried",
+      "reason": "correct and swept"
+     },
+     {
+      "id": "masked_bmm_cutile",
+      "description": "flashinfer.gemm.masked_bmm",
+      "status": "pruned",
+      "reason": "correct in the kernel matrix but needs padded per-expert buffers; not needed for the contiguous sweep"
+     },
+     {
+      "id": "torch_bmm",
+      "description": "torch.bmm per expert",
+      "status": "pruned",
+      "reason": "no grouped launch"
+     }
+    ]
+   },
+   {
+    "id": "kernel.fused_moe",
+    "name": "fused MoE",
+    "options": [
+     {
+      "id": "cutlass_sm120",
+      "description": "cutlass_fused_moe SM120 module",
+      "status": "tried",
+      "reason": "bf16 and fp8 validated"
+     },
+     {
+      "id": "cute_dsl_fused_moe",
+      "description": "cute_dsl_fused_moe",
+      "status": "pruned",
+      "reason": "SM100/103 only"
+     }
+    ]
+   },
+   {
+    "id": "kernel.fp8_grouped",
+    "name": "fp8/fp4 grouped GEMM",
+    "options": [
+     {
+      "id": "sm12x_cute_dsl",
+      "description": "cute_dsl_sm12x_moe_gemm_fp8",
+      "status": "tried",
+      "reason": "wrong trailing rows"
+     },
+     {
+      "id": "dense_scaled_mm",
+      "description": "torch._scaled_mm per expert",
+      "status": "tried",
+      "reason": "valid single-expert reference"
+     },
+     {
+      "id": "groupwise_contiguous_sm100",
+      "description": "group_gemm_fp8_nt_groupwise_contiguous",
+      "status": "pruned",
+      "reason": "SM100/103/107 only"
+     },
+     {
+      "id": "mxfp4_sm120",
+      "description": "group_gemm_mxfp4_nt_groupwise",
+      "status": "tried",
+      "reason": "wrong results / NaN"
+     }
+    ]
+   },
+   {
+    "id": "padding",
+    "name": "row/scale padding for sm12x",
+    "options": [
+     {
+      "id": "p1",
+      "description": "pad rows, m_indptr, a_scale to 1",
+      "status": "tried",
+      "reason": "still wrong"
+     },
+     {
+      "id": "p8",
+      "description": "pad rows, m_indptr, a_scale to 8",
+      "status": "tried",
+      "reason": "still wrong"
+     },
+     {
+      "id": "p16",
+      "description": "pad rows, m_indptr, a_scale to 16",
+      "status": "tried",
+      "reason": "still wrong"
+     },
+     {
+      "id": "p32",
+      "description": "pad rows, m_indptr, a_scale to 32",
+      "status": "tried",
+      "reason": "still wrong"
+     },
+     {
+      "id": "p64",
+      "description": "pad rows, m_indptr, a_scale to 64",
+      "status": "tried",
+      "reason": "still wrong"
+     },
+     {
+      "id": "p128",
+      "description": "pad rows, m_indptr, a_scale to 128",
+      "status": "tried",
+      "reason": "still wrong"
+     }
+    ]
+   },
+   {
+    "id": "comm.ep",
+    "name": "EP/TP communication",
+    "options": [
+     {
+      "id": "nccl_a2a",
+      "description": "NCCL all-to-all",
+      "status": "tried",
+      "reason": "only option for dispatch/combine"
+     },
+     {
+      "id": "nccl_allreduce",
+      "description": "NCCL all-reduce",
+      "status": "tried",
+      "reason": "reference"
+     },
+     {
+      "id": "ipc_allreduce",
+      "description": "FlashInfer PCIe IPC all-reduce (seed and tuned)",
+      "status": "tried",
+      "reason": "faster only below ~1 MB"
+     },
+     {
+      "id": "ipc_allgather_rs",
+      "description": "PCIe IPC all-gather / reduce-scatter",
+      "status": "tried",
+      "reason": "slightly faster than NCCL"
+     },
+     {
+      "id": "ipc_a2a",
+      "description": "PCIe IPC all-to-all",
+      "status": "pruned",
+      "reason": "no kernel in pip flashinfer 0.7.7"
+     }
+    ]
+   },
+   {
+    "id": "overlap",
+    "name": "latency hiding",
+    "options": [
+     {
+      "id": "two_bucket_nccl",
+      "description": "two-bucket ping-pong with NCCL all-reduce on a second stream",
+      "status": "tried",
+      "reason": "0-21%% gain"
+     },
+     {
+      "id": "two_bucket_ipc",
+      "description": "same with PCIe IPC all-reduce",
+      "status": "tried",
+      "reason": "no extra gain"
+     }
+    ]
+   },
+   {
+    "id": "measure.l2",
+    "name": "L2 state",
+    "options": [
+     {
+      "id": "cold",
+      "description": "flush 192 MiB before each call",
+      "status": "tried",
+      "reason": "primary"
+     },
+     {
+      "id": "hot",
+      "description": "repeat without flush",
+      "status": "tried",
+      "reason": "reported alongside"
+     }
+    ]
+   }
+  ]
+ },
+ "iterations": [
+  {
+   "round": 1,
+   "hypothesis": "Below the ridge point the expert-FFN layer is weight-bandwidth bound; the measured read bandwidth and dense-GEMM peak define the roofline.",
+   "rationale": "Need measured B and P instead of vendor specs before judging any kernel.",
+   "knowledge_refs": [],
+   "candidates": [
+    {
+     "candidate_id": "roof-bf16-grouped",
+     "option_ids": [
+      "kernel.bf16_grouped.ragged_bmm_cutile",
+      "measure.l2.cold"
+     ],
+     "why": "only correct bf16 grouped kernel on SM120"
+    },
+    {
+     "candidate_id": "roof-bf16-fused-moe",
+     "option_ids": [
+      "kernel.fused_moe.cutlass_sm120"
+     ],
+     "why": "production-style fused path"
+    },
+    {
+     "candidate_id": "roof-fp8-fused-moe",
+     "option_ids": [
+      "kernel.fused_moe.cutlass_sm120"
+     ],
+     "why": "fp8 fused path (validated later in round 3)"
+    },
+    {
+     "candidate_id": "roof-fp8-sm12x-grouped",
+     "option_ids": [
+      "kernel.fp8_grouped.sm12x_cute_dsl"
+     ],
+     "why": "only fp8 grouped kernel on SM120"
+    },
+    {
+     "candidate_id": "roof-dense-single-expert",
+     "option_ids": [
+      "kernel.fp8_grouped.dense_scaled_mm"
+     ],
+     "why": "single-expert reference"
+    }
+   ],
+   "observations": [
+    "DSV4.1 bf16 grouped reaches 100% of the bandwidth roofline at T<=64 (1185 GB/s), ridge T~96, 55% at T>=1024.",
+    "Fused MoE bf16 is at the roofline at T=1 and falls to 41-48% at large T.",
+    "The sm12x fp8 grouped kernel returned wrong rows for trailing experts; its latency was kept as traffic-only."
+   ],
+   "decision": {
+    "outcome": "adopted",
+    "candidate_id": "roof-bf16-grouped",
+    "reason": "Correct and at the bandwidth roofline; taken as the reference kernel. sm12x fp8 grouped rejected (invalid rows); fused MoE rejected as a faster alternative (lower efficiency at large T)."
+   },
+   "next_step": "Characterise EP communication with NCCL and FlashInfer PCIe IPC."
+  },
+  {
+   "round": 2,
+   "hypothesis": "PCIe IPC all-reduce beats NCCL for small messages; a two-bucket ping-pong hides all-reduce behind expert compute.",
+   "rationale": "EP4/TP4 and EP8/TP8 need dispatch/combine and TP all-reduce over PCIe (no NVLink).",
+   "knowledge_refs": [],
+   "candidates": [
+    {
+     "candidate_id": "ep-comm-nccl-vs-ipc",
+     "option_ids": [
+      "comm.ep.nccl_a2a",
+      "comm.ep.nccl_allreduce",
+      "comm.ep.ipc_allreduce",
+      "comm.ep.ipc_allgather_rs"
+     ],
+     "why": "cover every collective the pip package offers"
+    },
+    {
+     "candidate_id": "ep-latency-hiding-pingpong",
+     "option_ids": [
+      "overlap.two_bucket_nccl",
+      "overlap.two_bucket_ipc"
+     ],
+     "why": "measure achievable overlap"
+    }
+   ],
+   "observations": [
+    "IPC all-reduce is slower than NCCL above ~1 MB (ratio up to 1.5x on EP8, 2.2x on EP4); tuning changes little.",
+    "Two-bucket ping-pong saves at most ~21% (EP8) / 25% (EP4) versus serial; IPC comm adds nothing.",
+    "No PCIe IPC all-to-all exists in the pip package, so dispatch/combine is NCCL only."
+   ],
+   "decision": {
+    "outcome": "no_gain",
+    "candidate_id": "ep-latency-hiding-pingpong",
+    "reason": "Overlap is far from max(C, X): compute and comm slow each other; not a worthwhile mechanism for this kernel pair."
+   },
+   "next_step": "Resolve the untrusted numbers and probe the small-message regime."
+  },
+  {
+   "round": 3,
+   "hypothesis": "The fused-MoE fp8 mismatch is test-data saturation; padding might fix the sm12x kernel; a native-FP4 kernel may exist for SM120; PCIe IPC wins on decode-size messages.",
+   "rationale": "The user asked to revisit the untrusted parts and to use the native dtype.",
+   "knowledge_refs": [],
+   "candidates": [
+    {
+     "candidate_id": "rev-fused-fp8-saturation",
+     "option_ids": [
+      "kernel.fused_moe.cutlass_sm120"
+     ],
+     "why": "validate the fp8 fused numbers"
+    },
+    {
+     "candidate_id": "rev-sm12x-padding",
+     "option_ids": [
+      "padding.p1",
+      "padding.p8",
+      "padding.p128"
+     ],
+     "why": "test the alignment hypothesis"
+    },
+    {
+     "candidate_id": "rev-mxfp4-grouped",
+     "option_ids": [
+      "kernel.fp8_grouped.mxfp4_sm120"
+     ],
+     "why": "native weights"
+    },
+    {
+     "candidate_id": "rev-ragged-crash",
+     "option_ids": [
+      "kernel.bf16_grouped.ragged_bmm_cutile"
+     ],
+     "why": "reproduce the first-pass crash"
+    },
+    {
+     "candidate_id": "ep-ipc-small-message",
+     "option_ids": [
+      "comm.ep.ipc_allreduce",
+      "comm.ep.nccl_allreduce"
+     ],
+     "why": "decode-size messages"
+    }
+   ],
+   "observations": [
+    "fused MoE fp8 is correct (rel 0.014 vs e4m3-quantised reference) once the fc2 input stays under 448.",
+    "Padding to 8..128 does not change the wrong trailing rows of the sm12x kernel.",
+    "MXFP4 grouped kernels on SM120 give rel 0.33 at best and NaN at small M; no usable native-FP4 kernel.",
+    "ragged_bmm crash not reproduced.",
+    "Small messages: tuned IPC all-reduce is 0.30-0.45x of NCCL on EP8 (23 us vs 75 us) up to ~1 MB."
+   ],
+   "decision": {
+    "outcome": "adopted",
+    "candidate_id": "ep-ipc-small-message",
+    "reason": "PCIe IPC all-reduce is clearly faster for decode-size messages (3x on EP8 below 160 KB). sm12x padding and MXFP4 grouped rejected (invalid)."
+   },
+   "next_step": "none"
+  }
+ ],
+ "summary": {
+  "state": "complete",
+  "missing_reason": "",
+  "successes": [
+   {
+    "text": "Roofline baseline for DeepSeek-V4.1-Flash and Qwen4-35B-A3B on SM120 with measured B=1187 GB/s and P=228/505 TFLOP/s; grouped bf16 kernel at 92-103% of the bandwidth roofline below the ridge point.",
+    "evidence": [
+     "candidate:roof-bf16-grouped",
+     "candidate:roof-dense-single-expert"
+    ]
+   },
+   {
+    "text": "fused MoE fp8 numbers validated after the saturation revisit.",
+    "evidence": [
+     "candidate:rev-fused-fp8-saturation",
+     "candidate:roof-fp8-fused-moe"
+    ]
+   },
+   {
+    "text": "PCIe IPC all-reduce is 3x faster than NCCL for decode-size messages on EP8.",
+    "evidence": [
+     "candidate:ep-ipc-small-message"
+    ]
+   }
+  ],
+  "failures": [
+   {
+    "text": "cute_dsl_sm12x_moe_gemm_fp8 returns wrong rows for trailing experts; padding does not help.",
+    "evidence": [
+     "candidate:roof-fp8-sm12x-grouped",
+     "candidate:rev-sm12x-padding"
+    ],
+    "cause_stage": "validation"
+   },
+   {
+    "text": "No MXFP4 grouped kernel in flashinfer-python 0.7.7 evaluates native FP4 weights correctly on SM120.",
+    "evidence": [
+     "candidate:rev-mxfp4-grouped"
+    ],
+    "cause_stage": "execution"
+   },
+   {
+    "text": "Two-bucket ping-pong hides little of the all-reduce.",
+    "evidence": [
+     "candidate:ep-latency-hiding-pingpong"
+    ],
+    "cause_stage": "execution"
+   },
+   {
+    "text": "ragged_bmm illegal-memory-access from the first pass could not be reproduced.",
+    "evidence": [
+     "candidate:rev-ragged-crash"
+    ],
+    "cause_stage": "validation"
+   }
+  ],
+  "lessons": [
+   "Validate numerics with data that does not saturate the activation dtype before calling a kernel wrong.",
+   "A kernel-level latency is only evidence of a result when the kernel is numerically valid; label the rest as traffic.",
+   "Tuning the PCIe IPC launch config changed little; its advantage is confined to sub-MB messages.",
+   "Commands whose stdout lacks a trailing newline swallow the exit-code marker in the controlled route; write one line per status field."
+  ],
+  "limitations": [
+   "Fake weights, semantic checks only: no model-quality gate.",
+   "Native FP4 for DeepSeek-V4.1 has no measured kernel: only a derived floor (5.9 ms at T=1).",
+   "config.json of DeepSeek-V4.1-Flash-1017 says fp8 [128,128] while the safetensors store FP4 + E8M0 per 32: read from one checkpoint on .196.",
+   "ragged_bmm illegal-memory-access seen once, cause unknown.",
+   "ragged_bmm T=1536/2048 in a long-lived process was measured only in a fresh process."
+  ]
+ }
+}

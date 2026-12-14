@@ -41,4 +41,4 @@
 
 ## InferRSI
 
-campaign 在 `inferrsi/`：8 轮、20 个 candidate。第 4 轮按时延采纳了 FlashInfer CUTLASS，第 5 轮因 fc1 布局不符回滚，第 6 轮采纳 Triton autotune；第 7 轮按大块拷贝采纳 replication，第 8 轮用真实 engram 模式得到 no_gain。日志里保留了这几次纠正的完整过程。
+campaign 在 `inferrsi/`：8 轮、19 个 candidate。第 4 轮按时延采纳了 FlashInfer CUTLASS，第 5 轮因 fc1 布局不符回滚，第 6 轮采纳 Triton autotune；第 7 轮按大块拷贝采纳 replication，第 8 轮用真实 engram 模式得到 no_gain。日志里保留了这几次纠正的完整过程。

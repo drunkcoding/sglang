@@ -774,7 +774,6 @@ def _fast_copy_enabled() -> bool:
         and (get_spec().speculative_algorithm or "").upper() == "EAGLE"
         and (get_spec().speculative_eagle_topk or 1) == 1
         and not get_schedule().disable_overlap_schedule
-        and get_parallel().moe_ep_size == 1
     )
 
 

@@ -1816,18 +1816,19 @@ class Qwen4ExpLayerExtensionMixin:
             use_mix=True,
             use_combine=True,
         )
+        self._gated_residual = GatedResidualState(
+            expand=self._widen_streams,
+            attn_mix=self._attn_mix,
+            ffn_mix=self._ffn_mix,
+            attn_combine=self._attn_combine,
+            ffn_combine=self._ffn_combine,
+            # The PLE embedding is computed for every row.
+            attn_reads_every_row=_has_ple(layer_id, config),
+        )
         self.attn_boundary, self.ffn_boundary = _build_qwen4_exp_stages(
             config,
             layer_id,
-            GatedResidualState(
-                expand=self._widen_streams,
-                attn_mix=self._attn_mix,
-                ffn_mix=self._ffn_mix,
-                attn_combine=self._attn_combine,
-                ffn_combine=self._ffn_combine,
-                # The PLE embedding is computed for every row.
-                attn_reads_every_row=_has_ple(layer_id, config),
-            ).residual_ops(),
+            self._gated_residual.residual_ops(),
             linear_attention=linear_attention,
         )
 
@@ -1942,6 +1943,20 @@ class Qwen4ExpLayerExtensionMixin:
     def _run_ffn_stage(
         self, hidden_states: torch.Tensor, forward_batch: ForwardBatch
     ) -> torch.Tensor:
+        if envs.SGLANG_ENABLE_QWEN4_DP_MOE_PINGPONG.get():
+            from sglang.srt.layers.moe.qwen4_dp_moe_pingpong import (
+                try_run_qwen4_dp_moe_pingpong,
+            )
+
+            pingpong_out = try_run_qwen4_dp_moe_pingpong(
+                hidden_states,
+                self.mlp,
+                self.ffn_boundary,
+                self._gated_residual,
+                forward_batch,
+            )
+            if pingpong_out is not None:
+                return pingpong_out
         hidden_states = self.ffn_boundary.prepare(hidden_states, forward_batch)
         if (
             self._decode_moe_comm is not None

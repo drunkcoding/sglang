@@ -367,15 +367,18 @@ class LayerwiseHostOwner:
                 selection = by_identity.get(key)
                 if selection is None:
                     if idx.numel() == 1:
-                        rows = (int(idx.item()),)
-                        unique_rows = rows
-                        # Owned int64 snapshot via D2D clone; avoids H2D copy
-                        # on single-row decode steps without aliasing caller.
+                        # Owned int64 snapshot via D2D clone first; avoids H2D
+                        # copy on single-row decode steps without aliasing the
+                        # caller.  Read the row from that snapshot rather than
+                        # idx so a mutation at the item() boundary cannot
+                        # desync rows from device_rows.
                         device_rows = (
                             idx.detach().clone()
                             if idx.dtype == torch.int64
                             else idx.detach().to(dtype=torch.int64).clone()
                         )
+                        rows = (int(device_rows.item()),)
+                        unique_rows = rows
                     else:
                         cpu = idx.detach().to(device="cpu", dtype=torch.int64)
                         rows = tuple(int(value) for value in cpu.tolist())

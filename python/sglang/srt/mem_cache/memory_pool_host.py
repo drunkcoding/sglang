@@ -755,6 +755,14 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
         Returns ``(device_layer, host_layer)`` row storage after applying every
         guard shared with :meth:`backup_rows_per_layer` and the fused K/V path.
         """
+        # base.destroy() unregisters the pinned host pages but leaves data_refs
+        # in place, so a cached host-layer validation would still pass.  Refuse
+        # before the cached host check (and before any native launch).
+        if getattr(self, "_destroyed", False):
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer requires a live host "
+                "pool, got a destroyed pool"
+            )
         if self.layout != "layer_first":
             raise ValueError(
                 f"{self.pool_name} backup_rows_per_layer requires layer_first "

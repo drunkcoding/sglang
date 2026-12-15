@@ -1029,6 +1029,34 @@ class TestAsyncKVHostPoolCuda(CustomTestCase):
         with self.assertRaisesRegex(RuntimeError, "closed"):
             pool.read(0)
 
+    def test_finish_tracks_actual_stream_tails_and_resets_between_steps(self):
+        pool, sources = self._pool()
+        streams = [torch.cuda.Stream(), torch.cuda.Stream()]
+        for stream in streams:
+            stream.wait_stream(torch.cuda.current_stream())
+        # Reverse the plan order so the copy tail is not the last plan layer.
+        for layer in (1, 0):
+            with torch.cuda.stream(streams[layer]):
+                pool.publish(layer)
+                pool.mark_layer_end(layer)
+        self.assertIs(pool._last_copy_event, pool._copy_events[0])
+        self.assertEqual(set(pool._last_end_events), {s.cuda_stream for s in streams})
+        slack = pool.finish()
+        self.assertEqual(set(slack), {0, 1})
+        for layer, (src, idx) in sources.items():
+            self.assertTrue(pool._end_events[layer].query())
+            self.assertTrue(pool._copy_events[layer].query())
+            with pool.read(layer) as outputs:
+                self.assertTrue(
+                    torch.equal(outputs["kv"], src.index_select(0, idx).cpu())
+                )
+        pool.begin_step(_cuda_plan(sources))
+        self.assertIsNone(pool._last_copy_event)
+        self.assertFalse(pool._last_end_events)
+        self.assertFalse(pool._last_early_start_events)
+        self.assertEqual(set(_complete_step(pool, (0, 1))), {0, 1})
+        self.assertEqual(len(pool._last_end_events), 1)
+
     def test_producer_stream_must_match_between_publish_and_end(self):
         pool, _ = self._pool()
         publish_stream = torch.cuda.Stream()

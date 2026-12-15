@@ -215,6 +215,30 @@ class TestV4PagedHostBackupGuards(CustomTestCase):
         with self.assertRaisesRegex(ValueError, "layer_first"):
             pool._validate_backup_rows_per_layer(None, None, 0)
 
+    def test_destroyed_pool_is_rejected_before_cached_host_validation(self):
+        pool, _, _ = _make_pool()
+        host_layer = pool.data_refs[0]
+        pool._validated_host_layers = {
+            0: (
+                id(host_layer),
+                host_layer.data_ptr(),
+                host_layer.shape,
+                host_layer.stride(),
+                host_layer.dtype,
+                pool.dtype,
+                pool.num_host_pages,
+                pool.item_bytes,
+            )
+        }
+        # base.destroy() unregisters the host pages but leaves data_refs
+        # intact, so the cached host check would otherwise still pass.
+        pool.destroy()
+        self.assertIsNotNone(pool.data_refs[0])
+        with self.assertRaisesRegex(ValueError, "destroyed"):
+            pool._validate_backup_rows_per_layer(None, None, 0)
+        with self.assertRaisesRegex(ValueError, "destroyed"):
+            pool.backup_rows_per_layer(None, None, 0)
+
 
 class TestFusedKVBackupGuardsCpu(CustomTestCase):
     def _pair(self, pool_k, pool_v, device_k, device_v, host_k, host_v):
@@ -646,6 +670,47 @@ class TestLayerwiseSelections(CustomTestCase):
         self.assertEqual(first.rows, stored_rows)
         self.assertEqual(first.device_rows.tolist(), stored_device)
         self.assertIsNot(first.device_rows, selections[(2, "kv")].device_rows)
+
+    def test_single_row_derives_rows_from_owned_snapshot_after_mutation(self):
+        class _MutatingIndex:
+            def __init__(self):
+                self.value = 4
+                self.dtype = torch.int64
+                self.device = torch.device("cpu")
+
+            def numel(self):
+                return 1
+
+            def item(self):
+                value = self.value
+                # Simulate a caller mutating the index at the item() boundary.
+                self.value = 2
+                return value
+
+            def detach(self):
+                return self
+
+            def clone(self):
+                return torch.tensor([self.value], dtype=torch.int64)
+
+        src = torch.zeros(6, 2)
+        idx = _MutatingIndex()
+        plan = {0: {"kv": (src, idx, (1, 2), torch.float32)}}
+        selection = LayerwiseHostOwner._resolve_selections(plan)[(0, "kv")]
+        self.assertEqual(selection.rows, (4,))
+        self.assertEqual(selection.unique_rows, (4,))
+        self.assertEqual(selection.device_rows.dtype, torch.int64)
+        self.assertEqual(selection.device_rows.tolist(), [4])
+
+        real = torch.tensor([5], dtype=torch.int64)
+        selection = LayerwiseHostOwner._resolve_selections(
+            {0: {"kv": (src, real, (1, 2), torch.float32)}}
+        )[(0, "kv")]
+        self.assertEqual(selection.rows, (5,))
+        self.assertEqual(selection.device_rows.dtype, torch.int64)
+        self.assertEqual(selection.device_rows.tolist(), [5])
+        self.assertIsNot(selection.device_rows, real)
+        self.assertNotEqual(selection.device_rows.data_ptr(), real.data_ptr())
 
 
 class TestLayerwiseMultiTokenPool(CustomTestCase):

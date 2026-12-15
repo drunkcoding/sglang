@@ -30,12 +30,10 @@ if ENABLE_JIT_DEEPGEMM:
 _ENABLE_MM_DEEPGEMM = get_bool_env_var(
     "SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM", "1"
 )
-# SM12x block-scaled DeepGEMM support does not imply a working BF16
-# deterministic kernel. Keep this switch local to batch-invariant matmul.
-_SM12X_BF16_TRITON = get_device_sm() in (120, 121)
-_ENABLE_MM_DEEPGEMM_BF16 = (
-    _ENABLE_MM_DEEPGEMM and ENABLE_JIT_DEEPGEMM and not _SM12X_BF16_TRITON
-)
+_ENABLE_MM_DEEPGEMM_BF16 = _ENABLE_MM_DEEPGEMM and ENABLE_JIT_DEEPGEMM
+# On SM12x, N <= 32 can select BLOCK_N=16, which fails the ldmatrix.x2
+# B-load assertion. N=40 is the next 16-byte-aligned BF16 width.
+_MIN_BF16_DEEPGEMM_N = 40 if get_device_sm() in (120, 121) else 16
 # Keep the projection on one backend across subsequent batch sizes (M).
 _failed_bf16_projections: set[tuple[torch.device, int, int, torch.dtype]] = set()
 logger = logging.getLogger(__name__)
@@ -526,16 +524,14 @@ def matmul_persistent(
     out_dtype = out_dtype or a.dtype
 
     bf16 = a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16
-    if bf16 and _SM12X_BF16_TRITON:
+    if bf16 and N < _MIN_BF16_DEEPGEMM_N:
         return _matmul_persistent_triton(a=a, b=b, bias=bias, out_dtype=out_dtype)
 
-    # Keep the existing eligibility threshold on supported architectures.
     if (
         _ENABLE_MM_DEEPGEMM_BF16
         and bf16
         and a.is_contiguous()
         and b.transpose(0, 1).is_contiguous()
-        and N >= 16
         and N % 8 == 0
         and K % 8 == 0
     ):

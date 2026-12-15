@@ -27,7 +27,7 @@ class TestBF16Dispatch(CustomTestCase):
             patch.multiple(
                 ops,
                 _ENABLE_MM_DEEPGEMM_BF16=True,
-                _SM12X_BF16_TRITON=False,
+                _MIN_BF16_DEEPGEMM_N=16,
                 _ENABLE_MM_FALLBACK_VARIANT=True,
                 _ENABLE_MM_COMPARISON_TEST=False,
                 _failed_bf16_projections=set(),
@@ -39,12 +39,14 @@ class TestBF16Dispatch(CustomTestCase):
             patch.object(torch, "einsum", side_effect=AssertionError("batch variant"))
         )
 
-    def test_sm12x_uses_triton(self):
-        with patch.object(ops, "_SM12X_BF16_TRITON", True):
-            for n in [16, 128]:
+    def test_sm12x_only_skips_narrow_projections(self):
+        with patch.object(ops, "_MIN_BF16_DEEPGEMM_N", 40):
+            for n in [16, 24, 32]:
                 a, b = inputs(n=n)
                 self.assertEqual(ops.matmul_persistent(a, b), "triton")
-        self.deep.assert_not_called()
+            self.deep.assert_not_called()
+            for n in (40, 48, 64, 128):
+                self.assertEqual(ops.matmul_persistent(*inputs(n=n)), "deep")
 
     def test_other_devices_keep_supported_shapes(self):
         for n in [16, 128]:

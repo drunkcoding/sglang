@@ -1074,3 +1074,61 @@ def test_profile_separates_nested_times_and_common_prefix():
     t["end_count"] = 1
     with pytest.raises(RuntimeError, match="coverage"):
         replay._decode_diagnostics(arms, outputs, 2)
+
+
+def test_eventual_requires_ordered_watermarks_and_verified_retirement():
+    layout = replay._make_layout(4, 1, 2)
+    rows = _layout_records(layout, 3)
+    receipts = []
+    for rank in range(4):
+        steps = [r for r in rows if r["rank"] == rank]
+        for i, r in enumerate(steps):
+            r.update(submitted=i + 1, ready=i, forward_ms=1, wall_ms=2)
+            r.pop("slack_ms")
+        receipts.append(
+            dict(
+                rank=rank,
+                rid=f"b1/kv-probe-{rank//2}",
+                version=3,
+                tokens=_PROMPT + 2,
+                layers=list(_LAYERS),
+                verified=True,
+                drain_ms=0.5,
+            )
+        )
+
+    def check():
+        return replay._validate_eventual(
+            rows, receipts, layout, _LAYERS, _PROMPT, [3, 3], "b1"
+        )
+
+    assert check() == 1
+    rows[2]["ready"] = 0
+    with pytest.raises(RuntimeError, match="watermark"):
+        check()
+    rows[2]["ready"] = 3
+    receipts[0]["version"] = 2
+    with pytest.raises(RuntimeError, match="drain"):
+        check()
+    receipts[0]["version"] = 3
+    receipts[0]["verified"] = False
+    with pytest.raises(RuntimeError, match="drain"):
+        check()
+    receipts.pop()
+    with pytest.raises(RuntimeError, match="receipts"):
+        check()
+
+
+def test_decode_reuses_extend_identity_without_reading_device_row():
+    import torch
+
+    pool = SimpleNamespace(req_generation=torch.tensor([0, 7]))
+    runner = SimpleNamespace(req_to_token_pool=pool)
+    batch = SimpleNamespace(rids=["r"], req_pool_indices_cpu=torch.tensor([1]))
+    target = probe._request_target(runner, batch)
+    batch.req_pool_indices_cpu = None
+    batch.req_pool_indices = torch.empty(1, device="meta")
+    assert probe._request_target(runner, batch, extend_target=target) is target
+    pool.req_generation[1] += 1
+    with pytest.raises(RuntimeError, match="stale decode"):
+        probe._request_target(runner, batch, extend_target=target)

@@ -668,7 +668,7 @@ class TestMirrorRequestRelease(CustomTestCase):
                     retirer.release(req, checkpoint=False)
                 else:
                     self.assertTrue(retirer.retract(req, offload_kv=False))
-            self.assertEqual(events, ["hisparse", "close", "free"])
+            self.assertEqual(events, ["close", "hisparse", "free"])
             self.assertEqual(mirror.closes, 1)
             self.assertNotIn(idx, vars(pool)["kv_host_mirror_bindings"])
             # Releasing the cleared binding again is a no-op.

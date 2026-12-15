@@ -53,6 +53,7 @@ class _RunnerState:
         "verified_phases",
         "index_verified",
         "fallback_step",
+        "extend_target",
     )
 
     def __init__(self):
@@ -63,6 +64,7 @@ class _RunnerState:
         self.verified_phases = set()
         self.index_verified = False
         self.fallback_step = 0
+        self.extend_target = None
 
 
 def _unsupported(message: str) -> RuntimeError:
@@ -83,7 +85,7 @@ def _state_for(runner) -> _RunnerState:
     return state
 
 
-def _request_target(runner, batch):
+def _request_target(runner, batch, *, extend_target=None):
     """Return the single real request's (id, pool row, generation, pool)."""
     rids = getattr(batch, "rids", None)
     if rids is None:
@@ -99,6 +101,16 @@ def _request_target(runner, batch):
     generation_tensor = getattr(pool, "req_generation", None)
     if pool is None or not torch.is_tensor(generation_tensor):
         raise _unsupported("missing req_to_token_pool.req_generation")
+    if extend_target is not None:
+        rid, row, generation, owner = extend_target
+        if (
+            rid != request_id
+            or owner is not pool
+            or generation_tensor.is_cuda
+            or int(generation_tensor[row]) != generation
+        ):
+            raise _unsupported("stale decode request target")
+        return extend_target
     indices = getattr(batch, "req_pool_indices_cpu", None)
     if not torch.is_tensor(indices) or indices.numel() == 0:
         indices = getattr(batch, "req_pool_indices", None)
@@ -157,7 +169,15 @@ def _close_and_detach(state):
 
 
 def _ensure_mirror(
-    state, request_id, req_pool_idx, generation, pool, plan, *, profile=False
+    state,
+    request_id,
+    req_pool_idx,
+    generation,
+    pool,
+    plan,
+    *,
+    profile=False,
+    eventual_factory=None,
 ):
     if state.mirror is not None and not _binding_is_active(state):
         if state.request_id == request_id:
@@ -173,9 +193,22 @@ def _ensure_mirror(
                 f"conflicting kv_host_mirror owner on req row {req_pool_idx}"
             )
         mirror_cls = _ProfileKVHostPool if profile else AsyncKVHostPool
-        mirror = mirror_cls(plan, req_pool_idx=req_pool_idx)
-        binding = _MirrorBinding(mirror, req_pool_idx, generation, request_id)
-        bindings[req_pool_idx] = binding
+        mirror = (
+            eventual_factory()
+            if eventual_factory is not None
+            else mirror_cls(plan, req_pool_idx=req_pool_idx)
+        )
+        if eventual_factory is not None:
+            try:
+                binding = mirror.bind_request(
+                    pool, req_pool_idx, generation, request_id
+                )
+            except BaseException:
+                mirror.close()
+                raise
+        else:
+            binding = _MirrorBinding(mirror, req_pool_idx, generation, request_id)
+            bindings[req_pool_idx] = binding
         state.mirror = mirror
         state.binding = binding
         state.pool = pool
@@ -191,7 +224,8 @@ def _ensure_mirror(
     ):
         raise _unsupported("request changed before mirror release")
     mirror = state.mirror
-    mirror.begin_step(plan)
+    if eventual_factory is None:
+        mirror.begin_step(plan)
     return mirror
 
 
@@ -788,6 +822,38 @@ class _ProfileKVHostPool(AsyncKVHostPool):
         )
 
 
+def _verify_eventual(mirror, pool, probe_dir, rank, rid):
+    """Check the complete prefix once, at retirement before GPU row reuse."""
+    version = mirror.submitted_version
+    if not version or mirror.host_version != version:
+        raise RuntimeError("host mirror did not catch up at retirement")
+    slots = torch.tensor(
+        mirror.source_slots(version), dtype=torch.long, device=mirror.device
+    )
+    positions = torch.arange(slots.numel(), device=mirror.device)
+    reference = qwen4_plan(pool, slots, positions)
+    for layer, components in reference.items():
+        snapshot = mirror.read(layer, version)
+        if set(snapshot) != set(components):
+            raise RuntimeError(f"incomplete host components for layer {layer}")
+        for key, (source, rows) in components.items():
+            expected = source.index_select(0, rows)
+            if not torch.equal(_bits(snapshot[key]), _bits(expected)):
+                raise RuntimeError(f"incorrect host bytes for layer {layer} {key}")
+    _log_jsonl(
+        os.path.join(probe_dir, "drained"),
+        dict(
+            rank=rank,
+            rid=rid,
+            version=version,
+            tokens=slots.numel(),
+            layers=sorted(reference),
+            verified=True,
+            drain_ms=mirror.drain_ms,
+        ),
+    )
+
+
 def observe_forward(fn):
     """Benchmark-only decorator for an isolated ``ModelRunner.forward``."""
 
@@ -820,7 +886,19 @@ def observe_forward(fn):
                 raise _unsupported("out_cache_loc must be non-empty CUDA tensor")
             slots = out_cache_loc.long().flatten()
             _check_plain_unpadded(batch, phase, slots)
-            request_id, req_pool_idx, generation, pool = _request_target(runner, batch)
+            eventual = os.environ.get("KV_PROBE_EVENTUAL") == "1"
+            if eventual and phase == "decode" and state.extend_target is None:
+                raise _unsupported("decode without an extend binding")
+            target = _request_target(
+                runner,
+                batch,
+                extend_target=(
+                    state.extend_target if eventual and phase == "decode" else None
+                ),
+            )
+            if eventual and phase == "extend":
+                state.extend_target = target
+            request_id, req_pool_idx, generation, pool = target
             forward_id = getattr(runner, "forward_pass_id", None)
             if isinstance(forward_id, int) and not isinstance(forward_id, bool):
                 step = forward_id + 1
@@ -861,6 +939,58 @@ def observe_forward(fn):
                         control=True,
                         wall_ms=wall_ms,
                         forward_ms=start.elapsed_time(end),
+                    ),
+                )
+                return output
+
+            if eventual:
+                from sglang.srt.mem_cache.eventual_kv_mirror import EventualKVHostPool
+
+                native = runner.token_to_kv_pool
+
+                def factory():
+                    return EventualKVHostPool(
+                        native,
+                        on_drain=functools.partial(
+                            _verify_eventual,
+                            pool=native,
+                            probe_dir=probe_dir,
+                            rank=parallel_info["rank"],
+                            rid=request_id,
+                        ),
+                    )
+
+                mirror = _ensure_mirror(
+                    state,
+                    request_id,
+                    req_pool_idx,
+                    generation,
+                    pool,
+                    None,
+                    eventual_factory=factory,
+                )
+                before = mirror.submitted_version
+                start.record()
+                output = fn(*args, **kwargs)
+                end.record()
+                # Measurement fence on the compute stream only, as in the control.
+                # Never wait for the mirror, including on compression boundaries.
+                end.synchronize()
+                wall_ms = (time.perf_counter() - wall_start) * 1000
+                if mirror.submitted_version != before + 1:
+                    raise RuntimeError("missing or duplicate eventual submission")
+                _log_jsonl(
+                    probe_dir,
+                    dict(
+                        parallel_info,
+                        rid=request_id,
+                        step=step,
+                        phase=phase,
+                        tokens=int(slots.numel()),
+                        wall_ms=wall_ms,
+                        forward_ms=start.elapsed_time(end),
+                        submitted=before + 1,
+                        ready=mirror.host_version,
                     ),
                 )
                 return output

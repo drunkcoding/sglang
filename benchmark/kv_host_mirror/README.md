@@ -1,9 +1,42 @@
 # KV host mirror eager benchmark adapter
 
-`probe.py` is a benchmark-only opt-in wrapper that attaches the existing
-per-layer `AsyncKVHostPool` mirror to real `ModelRunner.forward` calls. It does
-not modify production code and supports only plain unpadded eager TP on CUDA for
-Qwen4 QSA on four or eight GPUs and DeepSeek-V4.1 on eight GPUs.
+## Qwen4 eventual publication
+
+For Qwen4, `--paired` now compares a disabled mirror with an
+`EventualKVHostPool` bound to one eager, append-only request per attention
+rank. Use the isolated adapter below. The normal server allocates no mirror
+unless a caller explicitly binds one. A separate `--paired --layerwise` run
+retains the old attention and FFN hooks for diagnostics.
+
+The request owner binds the row and generation before the first forward.
+At the end of each active forward, the producer snapshots physical slots and
+logical positions and records one CUDA event. A FIFO worker waits on that
+event in a side stream, groups queued submissions and uses the native HiCache
+all-layer transfer for K, V and positive compressed rows at group boundaries.
+The worker publishes a contiguous version only after all components have landed.
+A version counts submissions, including individual prefill chunks. It can
+represent multiple tokens. Cached prefixes starting above position zero,
+slot rewrites, graph replay, speculative execution and independent replicas
+are outside this path.
+
+Use `mirror.host_version` and `mirror.read(layer, version)` to get a ready
+CPU snapshot. A consumer that needs newer data can call `mirror.wait(version)`.
+The producer never calls this fence. A full queue raises `BufferError`
+(default 32 outstanding submissions, batches of up to eight). Capacity is
+8192 token rows by default. Queue failures propagate instead of silently
+losing rows. Request retirement joins the worker before either the HiSparse
+mapping or GPU slots can be recycled.
+
+The paired measurement uses warmup, control, mirror, mirror, control.
+The benchmark fences the compute stream for timing in both arms. The mirror
+does not wait on host publication during decode. Each mirrored arm checks
+all K/V and compressed index bytes at retirement and writes one receipt per
+rank in `drained/`. The gate requires complete versions and rank coverage,
+matching output token IDs, and non-increasing median decode wall and CUDA
+forward times. Extend time, observed publication lag and retirement drain time
+are separate measurements. This gate does not establish end-to-end service
+latency or scheduler-driven restoration of pending QSA and recurrent state.
+
 See the [functional coverage](functional.md) for the Qwen4 restore tests.
 
 ## Activation
@@ -30,7 +63,7 @@ With `KV_PROBE_DIR` unset or empty, the wrapper is a transparent baseline that
 returns the original output unchanged. The decorator uses `functools.wraps` and
 returns the original `ModelRunner.forward` result.
 
-## Scope and behavior
+## Layerwise diagnostic scope and behavior
 
 - Skipped: `forward_mode.is_idle()` batches. An idle step for another
   attention-DP group is ignored and may leave a gap in the global

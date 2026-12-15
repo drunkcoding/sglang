@@ -131,10 +131,11 @@ class RequestRetirer:
         """Release HiSparse and opt-in mirror state before the KV row is freed."""
         if not req.kv.holds_kv:
             return
-        # HiSparse clears its mapping of the row before the row is freed.
+        # Pending copies still reference device slots. Drain before either
+        # HiSparse or the token allocator can recycle their mappings.
+        self._release_mirror(req)
         if self.hisparse_coordinator is not None:
             self.hisparse_coordinator.release_request(req)
-        self._release_mirror(req)
 
     def _release_mirror(self, req: Req) -> None:
         """Close an opt-in request-bound mirror, refusing a stale or other owner."""

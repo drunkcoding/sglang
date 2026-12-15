@@ -11,7 +11,7 @@ attention-DP group (same first prompt, group-specific ``rid`` and
 ``routed_dp_rank``) and every group is checked separately against its own
 completion count. Each group must cover its attention-local ranks, extend and
 decode phases, verified rows, every layer the model config expects including
-the first and last, finite non-negative slack, no missing/duplicate logical
+the first and last, no missing/duplicate logical
 request steps (gaps in the global ``forward_pass_id`` caused by idle steps for
 another group are allowed), decode steps equal to that group's
 ``completion_tokens - 1`` with exact prompt and decode token totals, chunked
@@ -20,6 +20,10 @@ exact attention-local rank mapping, and correct routing/request identity
 without mixing group ids. Missing or misrouted probe data fails the run. By default
 there is no warmup. --paired runs a mirror warmup and a control/mirror/mirror/
 control sequence on the same engine with a cache flush between requests.
+Paired Qwen4 uses eventual publication and verifies every byte at retirement.
+It requires matching output tokens and non-increasing median decode CUDA and
+wall intervals. Extend and retirement cost are reported separately. Use
+--layerwise or --profile-decode for the legacy per-layer deadline diagnostic.
 """
 
 from __future__ import annotations
@@ -120,6 +124,11 @@ def _parse_args(argv=None):
         action="store_true",
         help="Run an extra instrumented mirror request after Qwen4 ABBA",
     )
+    parser.add_argument(
+        "--layerwise",
+        action="store_true",
+        help="Use the legacy per-layer deadline diagnostic in paired replay",
+    )
     parser.add_argument("--model-dir", required=True)
     parser.add_argument("--tokenizer-dir", required=True)
     parser.add_argument("--request-file", required=True)
@@ -136,6 +145,8 @@ def _parse_args(argv=None):
         help="Attention-DP groups over the selected TP cell (1, 2, 4 or 8).",
     )
     args = parser.parse_args(argv)
+    if args.layerwise and not args.paired:
+        parser.error("--layerwise requires --paired")
     if args.profile_decode and not args.paired:
         parser.error("--profile-decode requires --paired")
     if args.paired and (args.control or args.model != "qwen"):
@@ -873,8 +884,68 @@ def _decode_diagnostics(arms, outputs, layer_count):
     )
 
 
+def _validate_eventual(rows, receipts, layout, layers, prompt_tokens, completions, arm):
+    """Enforce FIFO publication, final byte checks and complete rank coverage."""
+    ranks = set(range(layout.world_ranks))
+    if (
+        {r["rank"] for r in rows} != ranks
+        or {r["rank"] for r in receipts} != ranks
+        or len(receipts) != len(ranks)
+    ):
+        raise RuntimeError("missing or duplicate eventual rank receipts")
+    max_lag = 0
+    for receipt in receipts:
+        rank = receipt["rank"]
+        ordered = sorted(
+            (r for r in rows if r["rank"] == rank), key=lambda r: r["step"]
+        )
+        group = _identity_expected(layout, rank)[0]
+        decode = completions[group] - 1
+        if (
+            len({r["step"] for r in ordered}) != len(ordered)
+            or decode < 1
+            or len(ordered) <= decode
+        ):
+            raise RuntimeError("incomplete eventual steps")
+        ready = 0
+        for version, row in enumerate(ordered, 1):
+            _check_identity(row, layout, rank)
+            is_decode = version > len(ordered) - decode
+            if (
+                row["phase"] != ("decode" if is_decode else "extend")
+                or row["tokens"] <= 0
+                or (is_decode and row["tokens"] != 1)
+                or row["submitted"] != version
+                or not ready <= row["ready"] <= version
+                or not 0 < row["forward_ms"] < math.inf
+                or not 0 < row["wall_ms"] < math.inf
+            ):
+                raise RuntimeError("invalid eventual step or watermark")
+            ready = row["ready"]
+            max_lag = max(max_lag, version - ready)
+        if (
+            sum(r["tokens"] for r in ordered) != prompt_tokens + decode
+            or receipt["tokens"] != prompt_tokens + decode
+            or receipt["version"] != len(ordered)
+            or receipt["rid"] != f"{arm}/kv-probe-{group}"
+            or receipt["layers"] != sorted(layers)
+            or receipt["verified"] is not True
+            or not 0 <= receipt["drain_ms"] < math.inf
+        ):
+            raise RuntimeError("incomplete or unverified eventual drain")
+    return max_lag
+
+
 def _run_paired(
-    engine, probe_dir, layout, input_ids, params, layers, *, profile_decode=False
+    engine,
+    probe_dir,
+    layout,
+    input_ids,
+    params,
+    layers,
+    *,
+    profile_decode=False,
+    eventual=False,
 ):
     arms = {}
     outputs = {}
@@ -911,7 +982,22 @@ def _run_paired(
             json.dumps(diagnostics, allow_nan=False)
         )
     for arm in ("warmup", "b1", "b2"):
-        _validate(arms[arm], layers, len(input_ids), lengths, layout=layout)
+        if eventual:
+            receipts = _read_records(probe_dir / arm / "drained")
+            lag = _validate_eventual(
+                arms[arm], receipts, layout, layers, len(input_ids), lengths, arm
+            )
+            print(
+                "KV_DRAIN",
+                arm,
+                "max_lag_steps",
+                lag,
+                "max_ms",
+                max(r["drain_ms"] for r in receipts),
+                flush=True,
+            )
+        else:
+            _validate(arms[arm], layers, len(input_ids), lengths, layout=layout)
     if profile_decode:
         _validate(arms["profile"], layers, len(input_ids), lengths, layout=layout)
     metrics = _paired_metrics(arms, layout)
@@ -927,7 +1013,11 @@ def _run_paired(
                 mismatches.append((left, right, group, first))
     if mismatches:
         raise RuntimeError(f"paired output token sequences differ: {mismatches}")
-    if any(mirror > base for base, mirror in metrics.values()):
+    if any(
+        mirror > base
+        for (phase, _), (base, mirror) in metrics.items()
+        if not eventual or phase == "decode"
+    ):
         raise RuntimeError("paired median latency increased")
 
 
@@ -939,6 +1029,8 @@ def main(argv=None):
     os.environ["KV_PROBE_CONTROL"] = "1" if args.control else "0"
     os.environ["KV_PROBE_PAIRED"] = "1" if args.paired else "0"
     os.environ["KV_PROBE_PROFILE"] = "1" if args.profile_decode else "0"
+    eventual = args.paired and not (args.layerwise or args.profile_decode)
+    os.environ["KV_PROBE_EVENTUAL"] = "1" if eventual else "0"
     body = _load_body(args.request_file)
     expected_layers = _load_expected_layers(args.model, args.model_dir)
 
@@ -963,6 +1055,7 @@ def main(argv=None):
                 sampling_params,
                 expected_layers,
                 profile_decode=args.profile_decode,
+                eventual=eventual,
             )
         requests = _probe_requests(input_ids, sampling_params, layout.groups)
         results = _run_requests(engine, requests)

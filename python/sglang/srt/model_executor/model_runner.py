@@ -1920,6 +1920,15 @@ class ModelRunner:
         # Deprecated kwarg: pre-planners mark the batch themselves now.
         forward_batch.apply_deprecated_skip_attn_backend_init(skip_attn_backend_init)
 
+        publication = None
+        bindings = getattr(self.req_to_token_pool, "kv_host_mirror_bindings", None)
+        if bindings and forward_batch.kv_host_mirror is None:
+            from sglang.srt.mem_cache.eventual_kv_mirror import prepare_bound_step
+
+            publication = prepare_bound_step(
+                bindings, self.req_to_token_pool, forward_batch
+            )
+
         self.forward_pass_id += 1
 
         # On the forward stream, outside every CUDA graph: orders a reused row's
@@ -2024,6 +2033,11 @@ class ModelRunner:
         ):
             self.maybe_join_ep_ranks()
 
+        if publication is not None:
+            if output.can_run_graph:
+                raise RuntimeError("eventual mirror requires eager execution")
+            mirror, slots, positions = publication
+            mirror.submit(slots, positions)
         return output
 
     def _reset_new_request_rows(self) -> None:

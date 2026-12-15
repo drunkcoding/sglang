@@ -916,6 +916,17 @@ def validate_prefill_decode_interval(server_args: Any):
         raise ValueError("--prefill-decode-interval-min-bs must be non-negative.")
 
 
+def validate_cb_compute_bound_admission(server_args: Any):
+    cfg = resolving_view(server_args)
+    if cfg.cb_decode_horizon_tokens is not None and cfg.cb_decode_horizon_tokens <= 0:
+        raise ValueError("--cb-decode-horizon-tokens must be a positive integer.")
+    if (
+        cfg.min_prefill_compute_tokens is not None
+        and cfg.min_prefill_compute_tokens <= 0
+    ):
+        raise ValueError("--min-prefill-compute-tokens must be a positive integer.")
+
+
 def default_unset_prefill_decode_interval(server_args: Any):
     """Leave Qwen3-VL Hopper free to pick 22; everyone else stays disabled."""
     from sglang.srt.arg_groups.overrides import declare_resolution

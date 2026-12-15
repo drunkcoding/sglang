@@ -4738,6 +4738,39 @@ class Scheduler(
             if bounded_active
             else self.waiting_queue
         )
+        # Opt-in compute-bound CB gate (pass-level): while decode is running and
+        # no chunk is already admitted, skip opening a crumb prefill pass.
+        if (
+            resumed_req is None
+            and not adder.can_run_list
+            and (
+                adder.min_prefill_compute_tokens > 0
+                or adder.cb_decode_horizon_tokens > 0
+            )
+            and running_bs > 0
+        ):
+            chunk_cap = (
+                adder.rem_chunk_tokens
+                if adder.rem_chunk_tokens is not None
+                else adder.rem_input_tokens
+            )
+            estimated = 0
+            for waiting in candidates:
+                host_hit = int(getattr(waiting, "host_hit_length", 0) or 0)
+                net = max(
+                    0,
+                    len(waiting.full_untruncated_fill_ids)
+                    - waiting.prefix_len
+                    - host_hit,
+                )
+                estimated += net
+                if chunk_cap is not None and estimated >= chunk_cap:
+                    estimated = int(chunk_cap)
+                    break
+            if not adder.compute_bound_allows_new_prefill(
+                candidate_prefill_tokens=estimated
+            ):
+                return None, running_batch
         for req in candidates:
             if bounded_active and not self.policy.allows_admission(req):
                 break

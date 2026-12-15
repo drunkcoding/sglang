@@ -8,6 +8,11 @@ from sglang.srt.layers.cp.base import get_cp_strategy, is_cp_sharded_padded
 from sglang.srt.layers.cp.utils import (
     get_cp_sharded_padded_allocation_tokens,
 )
+from sglang.srt.managers.cb_compute_bound_admission import (
+    cap_decode_reserve_tokens,
+    decode_horizon_reserve,
+    should_open_prefill_pass,
+)
 from sglang.srt.managers.prefill_delayer import PrefillDelayerSinglePassExecutor
 from sglang.srt.runtime_context import (
     get_context,
@@ -998,6 +1003,10 @@ class PrefillAdder:
         # prefill pass. Used by PrefillDelayer's queue-based trigger.
         self.waiting_queue_len = waiting_queue_len
 
+        schedule = get_schedule()
+        self.cb_decode_horizon_tokens = int(schedule.cb_decode_horizon_tokens or 0)
+        self.min_prefill_compute_tokens = int(schedule.min_prefill_compute_tokens or 0)
+
     def _admitted_extend_lens(self) -> List[int]:
         return [int(getattr(req, "extend_input_len", 0)) for req in self.can_run_list]
 
@@ -1041,13 +1050,43 @@ class PrefillAdder:
     def _get_running_request_total_token_offset(self, req: Req) -> int:
         # Fixed-length requests cannot benefit from the early-EOS estimate.
         ratio = 1.0 if req.sampling_params.ignore_eos else self.new_token_ratio
-        return beam_decode_budget(
+        tokens = beam_decode_budget(
             req,
             min(
                 (req.sampling_params.max_new_tokens - len(req.output_ids)),
                 CLIP_MAX_NEW_TOKENS,
             )
             * ratio,
+        )
+        return cap_decode_reserve_tokens(tokens, self.cb_decode_horizon_tokens)
+
+    def compute_bound_allows_new_prefill(
+        self, *, candidate_prefill_tokens: int
+    ) -> bool:
+        """Pass-level gate for opt-in compute-bound continuous-batching admission."""
+        running_bs = (
+            0
+            if self.running_batch is None
+            else len(getattr(self.running_batch, "reqs", []) or [])
+        )
+        free_kv = int(self.memory_budget.remaining_total)
+        return should_open_prefill_pass(
+            running_decode_bs=running_bs,
+            candidate_prefill_tokens=candidate_prefill_tokens,
+            free_kv_tokens=free_kv,
+            horizon_tokens=self.cb_decode_horizon_tokens,
+            min_prefill_compute_tokens=self.min_prefill_compute_tokens,
+        )
+
+    def decode_horizon_reserve_tokens(self) -> int:
+        running_bs = (
+            0
+            if self.running_batch is None
+            else len(getattr(self.running_batch, "reqs", []) or [])
+        )
+        return decode_horizon_reserve(
+            running_decode_bs=running_bs,
+            horizon_tokens=self.cb_decode_horizon_tokens,
         )
 
     @property
@@ -1063,13 +1102,14 @@ class PrefillAdder:
         the remaining-then-clip order of add_one_req's max_new: clip-then-subtract
         would zero out a request that has already generated >= CLIP tokens but
         still has a long decode ahead, under-reserving its window."""
-        return beam_decode_budget(
+        tokens = beam_decode_budget(
             req,
             min(
                 max(req.sampling_params.max_new_tokens - len(req.output_ids), 0),
                 CLIP_MAX_NEW_TOKENS,
             ),
         )
+        return cap_decode_reserve_tokens(tokens, self.cb_decode_horizon_tokens)
 
     def _check_prefill_budget(
         self,
@@ -1902,6 +1942,21 @@ class PrefillAdder:
 
         if req.sampling_params.ignore_eos and getattr(self.tree_cache, "disable", True):
             return self.add_one_req_ignore_eos(req, truncation_align_size)
+
+        # Opt-in compute-bound gate: while decode is running, do not open a new
+        # prefill pass on a crumb smaller than X, or without horizon KV headroom.
+        if not self.can_run_list and (
+            self.min_prefill_compute_tokens > 0 or self.cb_decode_horizon_tokens > 0
+        ):
+            host_hit = int(getattr(req, "host_hit_length", 0) or 0)
+            net = max(
+                0,
+                len(req.full_untruncated_fill_ids) - req.prefix_len - host_hit,
+            )
+            if self.rem_chunk_tokens is not None:
+                net = min(net, int(self.rem_chunk_tokens))
+            if not self.compute_bound_allows_new_prefill(candidate_prefill_tokens=net):
+                return AddReqResult.OTHER
 
         max_new = self._swa_new_tokens(req)
         total_tokens, state_slots = self._prefill_charge(req)

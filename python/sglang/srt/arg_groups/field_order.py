@@ -462,6 +462,8 @@ POSITIONAL_FIELD_ORDER = (
     "prefill_delayer_queue_min_ratio",
     "prefill_delayer_max_delay_ms",
     "min_free_slots_delay",
+    "cb_decode_horizon_tokens",
+    "min_prefill_compute_tokens",
     "enable_deterministic_inference",
     "rl_on_policy_target",
     "kv_canary",

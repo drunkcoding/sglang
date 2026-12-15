@@ -293,3 +293,28 @@ class Schedule(msgspec.Struct):
             "pipeline parallelism."
         ),
     ] = None
+
+    # -------------------------------------------------------------------------
+    # Compute-bound continuous-batching admission (opt-in)
+    # -------------------------------------------------------------------------
+    cb_decode_horizon_tokens: A[
+        Optional[int],
+        (
+            "Opt-in short decode KV headroom (H) for continuous-batching "
+            "admission. When set, running-decode reserves are capped at H "
+            "tokens per request instead of the long clipped max_new estimate, "
+            "and a new prefill pass against a non-empty decode batch requires "
+            "free KV for the candidate prefill plus H * running_decode_bs. "
+            "Typical: 512. Unset keeps legacy long-horizon reserves."
+        ),
+    ] = None
+    min_prefill_compute_tokens: A[
+        Optional[int],
+        (
+            "Opt-in minimum net prefill tokens (X) before opening a new prefill "
+            "pass while decode is running. Avoids admitting memory-bound crumb "
+            "prefills that shrink decode without saturating compute. Often set "
+            "near --chunked-prefill-size. Unset disables the gate. Pair with "
+            "--cb-decode-horizon-tokens for the full control law."
+        ),
+    ] = None

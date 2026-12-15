@@ -3,7 +3,9 @@
 Benchmark only. Wrap an isolated deployment copy of ``ModelRunner.forward``
 with ``@observe_forward``; unset/empty ``KV_PROBE_DIR`` is a transparent
 baseline. Supported scope: plain unpadded eager TP on CUDA for Qwen4 QSA and
-DeepSeek-V4.1 pools, with no draft, speculative decoding, CUDA graphs, CP or DP.
+DeepSeek-V4.1 pools in a fixed 8-GPU TP=8 cell with attention DP
+(``attn_dp_size`` 1, 2, 4 or 8, ``dp_size=1``), with no independent DP
+replicas, draft, speculative decoding, CUDA graphs, CP, DCP or PP.
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ __all__ = ["observe_forward"]
 _MISSING = object()
 _RUNNERS = weakref.WeakKeyDictionary()
 _MIRROR_BINDINGS_ATTR = "kv_host_mirror_bindings"
+_WORLD_RANKS = 8
+_ADP_SIZES = (1, 2, 4, 8)
 
 
 class _MirrorBinding:
@@ -276,25 +280,145 @@ def _parallel_config():
     return get_parallel()
 
 
-def _check_parallel(runner, batch) -> None:
+def _parallel_int(parallel, name, *, optional=False, default=None):
+    try:
+        value = getattr(parallel, name)
+    except (AttributeError, ValueError, RuntimeError) as exc:
+        if optional:
+            return default
+        raise _unsupported(f"parallel {name} unavailable: {exc}") from exc
+    if value is None and optional:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _unsupported(f"parallel {name} invalid: {value!r}")
+    return value
+
+
+def _parallel_info(parallel):
+    """Validate the observed layout and return widths, ranks and global rank."""
+    tp_size = _parallel_int(parallel, "tp_size")
+    dp_size = _parallel_int(parallel, "dp_size")
+    attn_dp_size = _parallel_int(parallel, "attn_dp_size")
+    attn_tp_size = _parallel_int(parallel, "attn_tp_size")
+    attn_cp_size = _parallel_int(parallel, "attn_cp_size")
+    attn_dcp_size = _parallel_int(parallel, "attn_dcp_size")
+    pp_size = _parallel_int(parallel, "pp_size")
+    ep_size = _parallel_int(parallel, "ep_size", optional=True, default=1)
+    moe_ep_size = _parallel_int(parallel, "moe_ep_size", optional=True, default=ep_size)
+    for name, value in (
+        ("tp_size", tp_size),
+        ("dp_size", dp_size),
+        ("attn_dp_size", attn_dp_size),
+        ("attn_tp_size", attn_tp_size),
+        ("attn_cp_size", attn_cp_size),
+        ("attn_dcp_size", attn_dcp_size),
+        ("pp_size", pp_size),
+        ("ep_size", ep_size),
+        ("moe_ep_size", moe_ep_size),
+    ):
+        if value <= 0:
+            raise _unsupported(f"{name}={value}")
+    for name, value in (
+        ("attn_cp_size", attn_cp_size),
+        ("attn_dcp_size", attn_dcp_size),
+        ("pp_size", pp_size),
+    ):
+        if value != 1:
+            raise _unsupported(f"{name}={value}")
+    if tp_size != _WORLD_RANKS:
+        raise _unsupported(f"tp_size={tp_size} != {_WORLD_RANKS}")
+    if dp_size != 1:
+        raise _unsupported(
+            f"independent DP replicas are unsupported (dp_size={dp_size})"
+        )
+    if attn_dp_size not in _ADP_SIZES:
+        raise _unsupported(
+            f"attn_dp_size={attn_dp_size} not in {list(_ADP_SIZES)}"
+        )
+    if attn_tp_size != tp_size // attn_dp_size:
+        raise _unsupported(
+            f"attn_tp_size={attn_tp_size} != tp_size // attn_dp_size="
+            f"{tp_size // attn_dp_size}"
+        )
+    if ep_size > tp_size or tp_size % ep_size:
+        raise _unsupported(f"ep_size={ep_size} invalid for tp_size={tp_size}")
+    if tp_size % moe_ep_size:
+        raise _unsupported(
+            f"moe_ep_size={moe_ep_size} invalid for tp_size={tp_size}"
+        )
+
+    tp_rank = _parallel_int(parallel, "tp_rank")
+    if not 0 <= tp_rank < tp_size:
+        raise _unsupported(f"tp_rank={tp_rank} out of range for tp_size={tp_size}")
+    attn_dp_rank = _parallel_int(parallel, "attn_dp_rank")
+    attn_tp_rank = _parallel_int(parallel, "attn_tp_rank")
+    if not 0 <= attn_dp_rank < attn_dp_size:
+        raise _unsupported(
+            f"attn_dp_rank={attn_dp_rank} out of range for attn_dp_size={attn_dp_size}"
+        )
+    if not 0 <= attn_tp_rank < attn_tp_size:
+        raise _unsupported(
+            f"attn_tp_rank={attn_tp_rank} out of range for attn_tp_size={attn_tp_size}"
+        )
+    # Attention-local TP validation: ranks are laid out (attn_dp, attn_tp)
+    # with attn_tp changing fastest inside the fixed TP=8 cell.
+    if (
+        attn_dp_rank != tp_rank // attn_tp_size
+        or attn_tp_rank != tp_rank % attn_tp_size
+    ):
+        raise _unsupported(
+            "attention rank layout mismatch: "
+            f"tp_rank={tp_rank}, attn_dp_rank={attn_dp_rank}, "
+            f"attn_tp_rank={attn_tp_rank}, attn_dp_size={attn_dp_size}, "
+            f"attn_tp_size={attn_tp_size}"
+        )
+
+    try:
+        raw_dp_rank = getattr(parallel, "dp_rank")
+    except (AttributeError, ValueError, RuntimeError) as exc:
+        raise _unsupported(f"parallel dp_rank unavailable: {exc}") from exc
+    if raw_dp_rank is not None and (
+        isinstance(raw_dp_rank, bool) or not isinstance(raw_dp_rank, int)
+    ):
+        raise _unsupported(f"parallel dp_rank invalid: {raw_dp_rank!r}")
+    if attn_dp_size > 1:
+        # The DP-attention controller publishes the attention-DP group id as
+        # the scheduler's dp_rank even with dp_size=1; it is not a replica id.
+        if raw_dp_rank != attn_dp_rank:
+            raise _unsupported(
+                f"dp_rank={raw_dp_rank!r} != attn_dp_rank={attn_dp_rank} "
+                f"for attention-DP layout attn_dp_size={attn_dp_size}"
+            )
+    elif raw_dp_rank not in (None, 0):
+        raise _unsupported(
+            f"dp_rank={raw_dp_rank!r}: independent DP replicas are unsupported"
+        )
+
+    group = attn_dp_rank
+    return {
+        "rank": tp_rank,
+        "tp_rank": tp_rank,
+        "dp_rank": raw_dp_rank,
+        "attn_dp_rank": attn_dp_rank,
+        "attn_tp_rank": attn_tp_rank,
+        "group": group,
+        "widths": {
+            "tp_size": tp_size,
+            "dp_size": dp_size,
+            "attn_dp_size": attn_dp_size,
+            "attn_tp_size": attn_tp_size,
+            "ep_size": ep_size,
+            "moe_ep_size": moe_ep_size,
+        },
+    }
+
+
+def _check_parallel(runner, batch):
     if getattr(runner, "is_draft_worker", False):
         raise _unsupported("draft worker")
     _check_spec(runner, batch)
-
     parallel = _parallel_config()
-    for name in (
-        "dp_size",
-        "attn_dp_size",
-        "attn_cp_size",
-        "attn_dcp_size",
-        "pp_size",
-    ):
-        try:
-            value = getattr(parallel, name)
-        except (AttributeError, ValueError, RuntimeError) as exc:
-            raise _unsupported(f"parallel {name} unavailable: {exc}") from exc
-        if isinstance(value, int) and not isinstance(value, bool) and value > 1:
-            raise _unsupported(f"{name}={value}")
+    return _parallel_info(parallel)
 
 
 def _check_no_capture(runner) -> None:
@@ -476,7 +600,7 @@ def observe_forward(fn):
             if phase is None:
                 return fn(*args, **kwargs)
 
-            _check_parallel(runner, batch)
+            parallel_info = _check_parallel(runner, batch)
             _check_no_capture(runner)
 
             out_cache_loc = getattr(batch, "out_cache_loc", None)
@@ -541,7 +665,14 @@ def observe_forward(fn):
                 early_timing, early_layers
             )
             record = {
-                "rank": _dist_rank(),
+                "rank": parallel_info["rank"],
+                "tp_rank": parallel_info["tp_rank"],
+                "dp_rank": parallel_info["dp_rank"],
+                "attn_dp_rank": parallel_info["attn_dp_rank"],
+                "attn_tp_rank": parallel_info["attn_tp_rank"],
+                "group": parallel_info["group"],
+                "widths": dict(parallel_info["widths"]),
+                "rid": request_id,
                 "step": step,
                 "phase": phase,
                 "slack_ms": {

@@ -1,26 +1,37 @@
-"""Replay one request on an isolated deployment and validate probe logs.
+"""Replay one request per attention-DP group and validate probe logs.
 
 The isolated deployment copy must wrap ``ModelRunner.forward`` with
-``observe_forward`` from this directory. All model, tokenizer and request paths
-are provided on the command line; ``--probe-dir`` (or ``KV_PROBE_DIR``) must be
-a fresh log directory and the written probe records are validated after the
-run: all 8 ranks, extend and decode phases, verified rows, every layer the
-model config expects including the first and last, finite non-negative slack,
-no missing steps, decode steps equal to ``completion_tokens - 1``, chunked
+``observe_forward`` from this directory. Every run uses exactly 8 GPUs with
+fixed TP=8 and no independent DP replicas (``dp_size=1``);
+``--attn-dp-size`` selects 1, 2, 4 or 8 attention-DP groups. All model,
+tokenizer and request paths are provided on the command line;
+``--probe-dir`` (or ``KV_PROBE_DIR``) must be a fresh log directory and the
+written probe records are validated after the run: one request is issued per
+attention-DP group (same first prompt, group-specific ``rid`` and
+``routed_dp_rank``) and every group is checked separately against its own
+completion count. Each group must cover its attention-local ranks, extend and
+decode phases, verified rows, every layer the model config expects including
+the first and last, finite non-negative slack, no missing/duplicate logical
+request steps (gaps in the global ``forward_pass_id`` caused by idle steps for
+another group are allowed), decode steps equal to that group's
+``completion_tokens - 1`` with exact prompt and decode token totals, chunked
 prefill extend tokens summing to the prompt size with no extend after decode,
-and no rank disagreement. Missing probe data fails the run. No warmup request
-is issued or measured.
+exact attention-local rank mapping, and correct routing/request identity
+without mixing group ids. Missing or misrouted probe data fails the run. No
+warmup request is issued or measured.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import os
 from pathlib import Path
 
 _RANKS = 8
+_ADP_SIZES = (1, 2, 4, 8)
 _PHASES = ("extend", "decode")
 _QWEN_ATTENTION_TYPES = frozenset(
     {"attention", "full_attention", "qwen_sparse_attention", "indexed_attention"}
@@ -35,6 +46,58 @@ _RECORD_KEYS = (
     "bytes",
     "verified",
 )
+_IDENTITY_KEYS = (
+    "tp_rank",
+    "dp_rank",
+    "attn_dp_rank",
+    "attn_tp_rank",
+    "group",
+    "widths",
+    "rid",
+)
+
+
+class _Layout:
+    __slots__ = (
+        "tp_size",
+        "dp_size",
+        "attn_dp_size",
+        "attn_tp_size",
+        "groups",
+        "mode",
+        "world_ranks",
+    )
+
+    def __init__(self, attn_dp_size):
+        self.tp_size = _RANKS
+        self.dp_size = 1
+        self.attn_dp_size = attn_dp_size
+        self.attn_tp_size = _RANKS // attn_dp_size
+        self.groups = attn_dp_size
+        self.mode = "adp" if attn_dp_size > 1 else "tp"
+        self.world_ranks = _RANKS
+
+
+def _make_layout(tp_size=8, dp_size=1, attn_dp_size=1):
+    if isinstance(tp_size, bool) or tp_size != _RANKS:
+        raise RuntimeError(
+            f"invalid layout: tp_size={tp_size!r} must be fixed at {_RANKS}"
+        )
+    if isinstance(dp_size, bool) or dp_size != 1:
+        raise RuntimeError(
+            "invalid layout: independent DP replicas are not supported "
+            f"(dp_size={dp_size!r})"
+        )
+    if isinstance(attn_dp_size, bool) or attn_dp_size not in _ADP_SIZES:
+        raise RuntimeError(
+            f"invalid layout: attn_dp_size={attn_dp_size!r} must be one of "
+            f"{list(_ADP_SIZES)}"
+        )
+    return _Layout(attn_dp_size)
+
+
+def _layout_from_args(args):
+    return _make_layout(_RANKS, 1, getattr(args, "attn_dp_size", 1))
 
 
 def _parse_args(argv=None):
@@ -49,7 +112,15 @@ def _parse_args(argv=None):
         help="Fresh probe log directory (defaults to $KV_PROBE_DIR).",
     )
     parser.add_argument("--max-new-tokens", type=int, default=16)
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--attn-dp-size",
+        type=int,
+        default=1,
+        help="Attention-DP groups over the fixed 8-GPU TP=8 cell (1, 2, 4 or 8).",
+    )
+    args = parser.parse_args(argv)
+    _layout_from_args(args)
+    return args
 
 
 def _fresh_probe_dir(raw):
@@ -161,11 +232,14 @@ def _encode_request(model, tok, body):
 
 
 def _config(args):
+    layout = _layout_from_args(args)
     qwen = args.model == "qwen"
     config = dict(
         model_path=args.model_dir,
         tokenizer_path=args.tokenizer_dir,
-        tp_size=_RANKS,
+        tp_size=layout.tp_size,
+        dp_size=layout.dp_size,
+        attn_dp_size=layout.attn_dp_size,
         language_model_only=True,
         context_length=8192,
         max_running_requests=8,
@@ -186,9 +260,12 @@ def _config(args):
             ple_offload_backend="pinned",
         )
     else:
-        # Keep attention TP8 but make moe_tp_size 1 so the DeepSeek MoE
-        # partition (2304 // 1) stays 128-aligned for MXFP4 CUTLASS.
-        config["ep_size"] = _RANKS
+        # No independent DP replicas: all 8 ranks are one EP8 / MoE group and
+        # moe_tp_size is 1, so DeepSeek's MoE partition (2304 // 1) stays
+        # 128-aligned for MXFP4 CUTLASS.
+        config["ep_size"] = layout.tp_size
+        # Keep the full prompt at every layer for all attention group sizes.
+        config["enable_decoder_swa_bounded_replay"] = False
     return config
 
 
@@ -256,65 +333,179 @@ def _report_deadline(values, misses):
     raise RuntimeError(f"layer deadline missed on rank {rank} {phase} step {step}")
 
 
-def _validate(records, expected_layers, prompt_tokens, completion_tokens):
-    if not records:
-        raise RuntimeError("missing probe data")
-    prompt_tokens = _positive_int(prompt_tokens, "prompt size")
-    completion_tokens = _positive_int(completion_tokens, "completion_tokens")
-    expected = set()
-    for layer in expected_layers:
-        if isinstance(layer, bool) or not isinstance(layer, int) or layer < 0:
-            raise RuntimeError(f"invalid expected layer {layer!r}")
-        if layer in expected:
-            raise RuntimeError(f"duplicate expected layer {layer}")
-        expected.add(layer)
-    if not expected:
-        raise RuntimeError("missing expected layers")
+def _group_rank_list(layout, group):
+    if layout.mode == "adp":
+        start = group * layout.attn_tp_size
+        return list(range(start, start + layout.attn_tp_size))
+    return list(range(layout.world_ranks))
 
-    by_rank = {}
-    misses = []
-    for record in records:
-        if not isinstance(record, dict):
-            raise RuntimeError(f"invalid probe record: {record!r}")
-        for key in _RECORD_KEYS:
-            if key not in record:
-                raise RuntimeError(f"probe record missing {key!r}: {record!r}")
-        rank = record["rank"]
-        if isinstance(rank, bool) or not isinstance(rank, int):
-            raise RuntimeError(f"invalid rank {rank!r}")
-        step = record["step"]
-        if isinstance(step, bool) or not isinstance(step, int):
-            raise RuntimeError(f"rank {rank} has invalid step {step!r}")
-        if record["phase"] not in _PHASES:
-            raise RuntimeError(f"unexpected phase {record['phase']!r}")
-        if record["hidden"] is not True:
-            misses.append((rank, record["phase"], step))
-        if isinstance(record["tokens"], bool) or not isinstance(record["tokens"], int):
-            raise RuntimeError(f"rank {rank} has invalid tokens {record['tokens']!r}")
-        if record["tokens"] <= 0:
-            raise RuntimeError(f"rank {rank} has no mirrored tokens")
-        if isinstance(record["bytes"], bool) or not isinstance(record["bytes"], int):
-            raise RuntimeError(f"rank {rank} has invalid bytes {record['bytes']!r}")
-        if record["bytes"] <= 0:
-            raise RuntimeError(f"rank {rank} has no mirrored bytes")
-        if not isinstance(record["verified"], bool):
-            raise RuntimeError(f"rank {rank} has non-bool verified flag")
-        by_rank.setdefault(rank, []).append(record)
 
-    if set(by_rank) != set(range(_RANKS)):
-        raise RuntimeError(f"incomplete rank coverage: {sorted(by_rank)}")
+def _identity_expected(layout, rank):
+    """Return (group, tp_rank, attn_dp_rank, attn_tp_rank)."""
+    if layout.mode == "adp":
+        group = rank // layout.attn_tp_size
+        return group, rank, group, rank % layout.attn_tp_size
+    return 0, rank, 0, rank
 
+
+def _int_field(value, what):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RuntimeError(f"invalid {what}: {value!r}")
+    return value
+
+
+def _check_identity(record, layout, rank):
+    for key in _IDENTITY_KEYS:
+        if key not in record:
+            raise RuntimeError(f"probe record missing {key!r}: {record!r}")
+    tp_rank = _int_field(record["tp_rank"], f"rank {rank} tp_rank")
+    dp_rank = record["dp_rank"]
+    if dp_rank is not None:
+        dp_rank = _int_field(dp_rank, f"rank {rank} dp_rank")
+    attn_dp_rank = _int_field(record["attn_dp_rank"], f"rank {rank} attn_dp_rank")
+    attn_tp_rank = _int_field(record["attn_tp_rank"], f"rank {rank} attn_tp_rank")
+    group = _int_field(record["group"], f"rank {rank} group")
+    rid = record["rid"]
+    if isinstance(rid, bool) or not isinstance(rid, (str, int)):
+        raise RuntimeError(f"rank {rank} invalid rid {rid!r}")
+    widths = record["widths"]
+    if not isinstance(widths, dict):
+        raise RuntimeError(f"rank {rank} widths is not an object: {widths!r}")
+    expected_widths = {
+        "tp_size": layout.tp_size,
+        "dp_size": layout.dp_size,
+        "attn_dp_size": layout.attn_dp_size,
+        "attn_tp_size": layout.attn_tp_size,
+    }
+    for key, expected_value in expected_widths.items():
+        if key not in widths:
+            raise RuntimeError(f"rank {rank} missing widths.{key}")
+        value = widths[key]
+        if isinstance(value, bool) or value != expected_value:
+            raise RuntimeError(
+                f"rank {rank} widths.{key}={value!r} != {expected_value}"
+            )
+    for key in ("ep_size", "moe_ep_size"):
+        if key in widths:
+            value = widths[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise RuntimeError(f"rank {rank} invalid widths.{key}: {value!r}")
+            if value > layout.tp_size or layout.tp_size % value:
+                raise RuntimeError(
+                    f"rank {rank} widths.{key}={value} does not divide "
+                    f"tp_size={layout.tp_size}"
+                )
+    expected_group, expected_tp, expected_adp, expected_atp = _identity_expected(
+        layout, rank
+    )
+    if (
+        tp_rank != expected_tp
+        or attn_dp_rank != expected_adp
+        or attn_tp_rank != expected_atp
+        or group != expected_group
+    ):
+        raise RuntimeError(
+            f"rank {rank} misrouted identity: tp_rank={tp_rank}, "
+            f"attn_dp_rank={attn_dp_rank}, attn_tp_rank={attn_tp_rank}, "
+            f"group={group}; expected tp_rank={expected_tp}, "
+            f"attn_dp_rank={expected_adp}, attn_tp_rank={expected_atp}, "
+            f"group={expected_group}"
+        )
+    if layout.mode == "adp":
+        # The DP-attention controller publishes the attention-DP group id as
+        # the scheduler's dp_rank even with dp_size=1; it is not a replica id.
+        if dp_rank != expected_adp:
+            raise RuntimeError(
+                f"rank {rank} dp_rank={dp_rank!r} != attn_dp_rank="
+                f"{expected_adp} for attention-DP layout"
+            )
+    elif dp_rank not in (None, 0):
+        raise RuntimeError(
+            f"rank {rank} has replica dp_rank {dp_rank!r}; independent DP "
+            "replicas are not supported"
+        )
+    expected_rid = f"kv-probe-{expected_group}"
+    if rid != expected_rid:
+        raise RuntimeError(
+            f"rank {rank} misrouted rid {rid!r} for group {expected_group}; "
+            f"expected {expected_rid!r}"
+        )
+
+
+def _group_completions(value, groups):
+    if isinstance(value, dict):
+        if any(isinstance(k, bool) or not isinstance(k, int) for k in value):
+            raise RuntimeError(f"invalid completion_tokens keys: {sorted(value)}")
+        if set(value) != set(range(groups)):
+            raise RuntimeError(
+                f"completion_tokens groups {sorted(value)} != {list(range(groups))}"
+            )
+        return {
+            group: _positive_int(value[group], f"completion_tokens for group {group}")
+            for group in range(groups)
+        }
+    if isinstance(value, (list, tuple)):
+        if len(value) != groups:
+            raise RuntimeError(
+                f"completion_tokens count {len(value)} != groups {groups}"
+            )
+        return {
+            group: _positive_int(
+                value[group], f"completion_tokens for group {group}"
+            )
+            for group in range(groups)
+        }
+    count = _positive_int(value, "completion_tokens")
+    return {group: count for group in range(groups)}
+
+
+def _print_group_summary(report):
+    values = report["values"]
+    minimum = min(values) if values else None
+    print(
+        "KV_GROUP",
+        "group",
+        report["group"],
+        "rid",
+        report["rid"],
+        "ranks",
+        f"{report['ranks_present']}/{report['ranks_expected']}",
+        "records",
+        report["records"],
+        "late",
+        sum(value < 0 for value, *_ in values),
+        "misses",
+        len(report["misses"]),
+        "min_slack_rank_step_layer",
+        minimum,
+        "status",
+        report["status"],
+        flush=True,
+    )
+
+
+def _validate_group(
+    rank_rows, expected_ranks, expected, prompt_tokens, completion_tokens, report
+):
+    present = set(rank_rows)
+    expected_set = set(expected_ranks)
+    if present != expected_set:
+        raise RuntimeError(
+            f"group {report['group']} incomplete rank coverage: "
+            f"expected {sorted(expected_set)}, got {sorted(present)}"
+        )
     expected_decode = completion_tokens - 1
     reference = None
-    values = []
-    for rank in range(_RANKS):
-        rows = by_rank[rank]
+    reference_rank = None
+    for rank in expected_ranks:
+        rows = rank_rows[rank]
         steps = [record["step"] for record in rows]
         if len(set(steps)) != len(steps):
             raise RuntimeError(f"rank {rank} has duplicate steps: {sorted(steps)}")
-        ordered = sorted(steps)
-        if ordered != list(range(ordered[0], ordered[0] + len(ordered))):
-            raise RuntimeError(f"rank {rank} has missing steps: {ordered}")
+        # Step ids come from the global forward_pass_id and may have gaps when
+        # another attention-DP group ran idle steps in between; only the
+        # logical request sequence below has to be complete.
+        ordered = sorted(rows, key=lambda row: row["step"])
         step_map = {}
         for record in rows:
             slack = _parse_slack(record, rank, expected)
@@ -326,7 +517,7 @@ def _validate(records, expected_layers, prompt_tokens, completion_tokens):
                     f"extra {sorted(layers - expected)}"
                 )
             for layer, value in slack.items():
-                values.append((value, rank, record["step"], layer))
+                report["values"].append((value, rank, record["step"], layer))
             step_map[record["step"]] = (
                 record["phase"],
                 record["tokens"],
@@ -348,11 +539,18 @@ def _validate(records, expected_layers, prompt_tokens, completion_tokens):
                 f"rank {rank} has {decode_steps} decode steps, expected "
                 f"{expected_decode} (completion_tokens={completion_tokens})"
             )
+        decode_tokens = 0
         extend_tokens = 0
         seen_decode = False
-        for record in sorted(rows, key=lambda row: row["step"]):
+        for record in ordered:
             if record["phase"] == "decode":
                 seen_decode = True
+                if record["tokens"] != 1:
+                    raise RuntimeError(
+                        f"rank {rank} decode step {record['step']} has "
+                        f"{record['tokens']} tokens, expected 1"
+                    )
+                decode_tokens += record["tokens"]
             else:
                 if seen_decode:
                     raise RuntimeError(
@@ -360,6 +558,11 @@ def _validate(records, expected_layers, prompt_tokens, completion_tokens):
                         f"{record['step']}"
                     )
                 extend_tokens += record["tokens"]
+        if decode_tokens != expected_decode:
+            raise RuntimeError(
+                f"rank {rank} decode tokens {decode_tokens} != expected "
+                f"{expected_decode} (completion_tokens={completion_tokens})"
+            )
         if extend_tokens != prompt_tokens:
             raise RuntimeError(
                 f"rank {rank} extend tokens {extend_tokens} != prompt size "
@@ -367,26 +570,173 @@ def _validate(records, expected_layers, prompt_tokens, completion_tokens):
             )
         if reference is None:
             reference = step_map
+            reference_rank = rank
         elif step_map != reference:
             raise RuntimeError(
-                f"rank {rank} disagrees with rank 0 on steps/phases/layers"
+                f"rank {rank} disagrees with rank {reference_rank} on "
+                "steps/phases/layers"
             )
 
-    if misses:
-        _report_deadline(values, misses)
-    for value, rank, step, layer in values:
+
+def _validate(records, expected_layers, prompt_tokens, completion_tokens, layout=None):
+    if not records:
+        raise RuntimeError("missing probe data")
+    prompt_tokens = _positive_int(prompt_tokens, "prompt size")
+    strict = layout is not None
+    if layout is None:
+        layout = _make_layout(_RANKS, 1, 1)
+    elif not isinstance(layout, _Layout):
+        raise RuntimeError("invalid layout")
+    completions = _group_completions(completion_tokens, layout.groups)
+    expected = set()
+    for layer in expected_layers:
+        if isinstance(layer, bool) or not isinstance(layer, int) or layer < 0:
+            raise RuntimeError(f"invalid expected layer {layer!r}")
+        if layer in expected:
+            raise RuntimeError(f"duplicate expected layer {layer}")
+        expected.add(layer)
+    if not expected:
+        raise RuntimeError("missing expected layers")
+
+    by_group_rows = {group: [] for group in range(layout.groups)}
+    for record in records:
+        if not isinstance(record, dict):
+            raise RuntimeError(f"invalid probe record: {record!r}")
+        for key in _RECORD_KEYS:
+            if key not in record:
+                raise RuntimeError(f"probe record missing {key!r}: {record!r}")
+        rank = record["rank"]
+        if isinstance(rank, bool) or not isinstance(rank, int):
+            raise RuntimeError(f"invalid rank {rank!r}")
+        step = record["step"]
+        if isinstance(step, bool) or not isinstance(step, int):
+            raise RuntimeError(f"rank {rank} has invalid step {step!r}")
+        if record["phase"] not in _PHASES:
+            raise RuntimeError(f"unexpected phase {record['phase']!r}")
+        if isinstance(record["tokens"], bool) or not isinstance(record["tokens"], int):
+            raise RuntimeError(f"rank {rank} has invalid tokens {record['tokens']!r}")
+        if record["tokens"] <= 0:
+            raise RuntimeError(f"rank {rank} has no mirrored tokens")
+        if isinstance(record["bytes"], bool) or not isinstance(record["bytes"], int):
+            raise RuntimeError(f"rank {rank} has invalid bytes {record['bytes']!r}")
+        if record["bytes"] <= 0:
+            raise RuntimeError(f"rank {rank} has no mirrored bytes")
+        if not isinstance(record["verified"], bool):
+            raise RuntimeError(f"rank {rank} has non-bool verified flag")
+        if strict:
+            if rank < 0 or rank >= layout.world_ranks:
+                raise RuntimeError(f"invalid rank {rank!r} for layout")
+            _check_identity(record, layout, rank)
+            group = _identity_expected(layout, rank)[0]
+        else:
+            group = 0
+        by_group_rows[group].append(record)
+
+    errors = []
+    all_values = []
+    all_misses = []
+    for group in range(layout.groups):
+        expected_ranks = _group_rank_list(layout, group)
+        rows = by_group_rows[group]
+        rank_rows = {}
+        for record in rows:
+            rank_rows.setdefault(record["rank"], []).append(record)
+        report = {
+            "group": group,
+            "rid": f"kv-probe-{group}",
+            "ranks_expected": len(expected_ranks),
+            "ranks_present": len(rank_rows),
+            "records": len(rows),
+            "values": [],
+            "misses": [],
+        }
+        for record in rows:
+            if record["hidden"] is not True:
+                report["misses"].append(
+                    (record["rank"], record["phase"], record["step"])
+                )
+        error = None
+        try:
+            _validate_group(
+                rank_rows,
+                expected_ranks,
+                expected,
+                prompt_tokens,
+                completions[group],
+                report,
+            )
+        except RuntimeError as exc:
+            error = exc
+        report["status"] = (
+            "error" if error is not None else ("miss" if report["misses"] else "ok")
+        )
+        _print_group_summary(report)
+        if error is not None:
+            errors.append(error)
+        all_values.extend(report["values"])
+        all_misses.extend(report["misses"])
+
+    if errors:
+        raise errors[0]
+    if all_misses:
+        _report_deadline(all_values, all_misses)
+    for value, rank, step, layer in all_values:
         if value < 0:
             raise RuntimeError(
                 f"rank {rank} step {step} layer {layer} slack is not finite "
                 f"non-negative: {value!r}"
             )
-    if not values:
+    if not all_values:
         raise RuntimeError("missing slack samples")
-    return values, expected
+    return all_values, expected
+
+
+def _probe_requests(input_ids, sampling_params, attn_dp_size):
+    """One request per attention-DP group, same prompt and distinct ids."""
+    requests = []
+    for group in range(attn_dp_size):
+        request = {
+            "input_ids": list(input_ids),
+            "sampling_params": dict(sampling_params),
+            "rid": f"kv-probe-{group}",
+        }
+        if attn_dp_size > 1:
+            request["routed_dp_rank"] = group
+        requests.append(request)
+    return requests
+
+
+def _run_requests(engine, requests):
+    loop = getattr(engine, "loop", None)
+    if loop is None:
+        raise RuntimeError("engine has no event loop")
+    if loop.is_closed():
+        raise RuntimeError("engine event loop is closed")
+    if loop.is_running():
+        raise RuntimeError("engine event loop is already running")
+
+    async def gather_all():
+        return await asyncio.gather(
+            *(engine.async_generate(**request) for request in requests)
+        )
+
+    return list(loop.run_until_complete(gather_all()))
+
+
+def _completion_tokens(result, group):
+    if not isinstance(result, dict):
+        raise RuntimeError(f"group {group} result is not a dict: {result!r}")
+    meta = result.get("meta_info")
+    if not isinstance(meta, dict):
+        raise RuntimeError(f"group {group} result missing meta_info")
+    return _positive_int(
+        meta.get("completion_tokens"), f"completion_tokens for group {group}"
+    )
 
 
 def main(argv=None):
     args = _parse_args(argv)
+    layout = _layout_from_args(args)
     probe_dir = _fresh_probe_dir(args.probe_dir or os.environ.get("KV_PROBE_DIR"))
     os.environ["KV_PROBE_DIR"] = str(probe_dir)
     body = _load_body(args.request_file)
@@ -397,32 +747,39 @@ def main(argv=None):
 
     tok = AutoTokenizer.from_pretrained(args.tokenizer_dir, trust_remote_code=False)
     input_ids = _encode_request(args.model, tok, body)
+    sampling_params = {
+        "max_new_tokens": args.max_new_tokens,
+        "temperature": body["temperature"],
+        "top_p": body["top_p"],
+    }
     engine = sgl.Engine(**_config(args))
     try:
-        result = engine.generate(
-            input_ids=list(input_ids),
-            sampling_params={
-                "max_new_tokens": args.max_new_tokens,
-                "temperature": body["temperature"],
-                "top_p": body["top_p"],
-            },
-        )
-        completion_tokens = result["meta_info"]["completion_tokens"]
-        print(
-            "KV_RESULT",
-            args.model,
-            "prompt",
-            len(input_ids),
-            "output",
-            completion_tokens,
-            flush=True,
-        )
+        requests = _probe_requests(input_ids, sampling_params, layout.groups)
+        results = _run_requests(engine, requests)
+        completions = [
+            _completion_tokens(result, group)
+            for group, result in enumerate(results)
+        ]
+        for group, completion in enumerate(completions):
+            print(
+                "KV_RESULT",
+                args.model,
+                "prompt",
+                len(input_ids),
+                "group",
+                group,
+                "rid",
+                f"kv-probe-{group}",
+                "output",
+                completion,
+                flush=True,
+            )
     finally:
         engine.shutdown()
 
     records = _read_records(probe_dir)
     values, expected_layers = _validate(
-        records, expected_layers, len(input_ids), completion_tokens
+        records, expected_layers, len(input_ids), completions, layout=layout
     )
     minimum = min(values)
     print(
@@ -438,6 +795,14 @@ def main(argv=None):
         minimum,
         "layers",
         sorted(expected_layers),
+        "groups",
+        layout.groups,
+        "tp_size",
+        layout.tp_size,
+        "dp_size",
+        layout.dp_size,
+        "attn_dp_size",
+        layout.attn_dp_size,
         flush=True,
     )
 

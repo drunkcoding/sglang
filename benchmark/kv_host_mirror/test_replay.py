@@ -1,3 +1,5 @@
+import asyncio
+import copy
 import importlib.util
 import json
 import sys
@@ -7,16 +9,38 @@ from types import SimpleNamespace
 
 import pytest
 
+_REPO_PYTHON = Path(__file__).resolve().parents[2] / "python"
+if _REPO_PYTHON.is_dir() and str(_REPO_PYTHON) not in sys.path:
+    sys.path.insert(0, str(_REPO_PYTHON))
+
 _SPEC = importlib.util.spec_from_file_location(
     "kv_host_mirror_replay", Path(__file__).with_name("replay.py")
 )
 replay = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(replay)
 
+_PROBE_SPEC = importlib.util.spec_from_file_location(
+    "kv_host_mirror_probe", Path(__file__).with_name("probe.py")
+)
+probe = importlib.util.module_from_spec(_PROBE_SPEC)
+_PROBE_SPEC.loader.exec_module(probe)
+
+from sglang.srt.runtime_context import derive_attention_ranks  # noqa: E402
+
 _RANKS = range(8)
 _LAYERS = (0, 1, 2)
 _PROMPT = 5
 _COMPLETION = 3  # one extend record plus two decode records per rank
+_CLI = [
+    "--model",
+    "qwen",
+    "--model-dir",
+    "/model",
+    "--tokenizer-dir",
+    "/tokenizer",
+    "--request-file",
+    "/request.jsonl",
+]
 
 
 def _record(rank, step, phase, slack, *, hidden=True, tokens=_PROMPT):
@@ -38,9 +62,394 @@ def _records(layers=_LAYERS):
     for rank in _RANKS:
         rows.append(_record(rank, 1, "extend", slack))
         rows.extend(
-            _record(rank, step, "decode", slack) for step in range(2, _COMPLETION + 1)
+            _record(rank, step, "decode", slack, tokens=1)
+            for step in range(2, _COMPLETION + 1)
         )
     return rows
+
+
+def _identity_record(
+    rank,
+    step,
+    phase,
+    slack,
+    *,
+    layout,
+    rid=None,
+    hidden=True,
+    tokens=1,
+    bytes_=32,
+):
+    attn_tp_size = layout.attn_tp_size
+    group = rank // attn_tp_size
+    return {
+        "rank": rank,
+        "tp_rank": rank,
+        # The DP-attention controller publishes the attention-DP group id as
+        # the scheduler dp_rank even with dp_size=1.
+        "dp_rank": group if layout.mode == "adp" else None,
+        "attn_dp_rank": group,
+        "attn_tp_rank": rank % attn_tp_size,
+        "group": group,
+        "widths": {
+            "tp_size": layout.tp_size,
+            "dp_size": layout.dp_size,
+            "attn_dp_size": layout.attn_dp_size,
+            "attn_tp_size": attn_tp_size,
+            "ep_size": 1,
+            "moe_ep_size": 1,
+        },
+        "rid": f"kv-probe-{group}" if rid is None else rid,
+        "step": step,
+        "phase": phase,
+        "slack_ms": {str(layer): value for layer, value in slack.items()},
+        "hidden": hidden,
+        "tokens": tokens,
+        "bytes": bytes_,
+        "verified": True,
+    }
+
+
+def _layout_records(
+    layout,
+    completions,
+    *,
+    layers=_LAYERS,
+    starts=None,
+    strides=None,
+    bytes_by_group=None,
+):
+    if isinstance(completions, int):
+        completions = [completions] * layout.groups
+    slack = {layer: 1.0 for layer in layers}
+    rows = []
+    for group in range(layout.groups):
+        start = 1 + group if starts is None else starts[group]
+        stride = 1 if strides is None else strides[group]
+        size = 32 if bytes_by_group is None else bytes_by_group[group]
+        for rank in replay._group_rank_list(layout, group):
+            rows.append(
+                _identity_record(
+                    rank,
+                    start,
+                    "extend",
+                    slack,
+                    layout=layout,
+                    tokens=_PROMPT,
+                    bytes_=size,
+                )
+            )
+            for offset in range(completions[group] - 1):
+                rows.append(
+                    _identity_record(
+                        rank,
+                        start + stride * (offset + 1),
+                        "decode",
+                        slack,
+                        layout=layout,
+                        bytes_=size,
+                    )
+                )
+    return rows
+
+
+def test_cli_defaults_and_attn_dp_constraints():
+    args = replay._parse_args(_CLI)
+    assert args.attn_dp_size == 1
+    assert args.max_new_tokens == 16
+    assert not hasattr(args, "tp_size")
+    assert not hasattr(args, "dp_size")
+    for size in (1, 2, 4, 8):
+        args = replay._parse_args(_CLI + ["--attn-dp-size", str(size)])
+        layout = replay._layout_from_args(args)
+        assert (layout.tp_size, layout.dp_size) == (8, 1)
+        assert layout.attn_dp_size == size
+        assert layout.attn_tp_size == 8 // size
+        assert layout.groups == size
+        assert layout.mode == ("adp" if size > 1 else "tp")
+    for bad in (0, 3, 6, 16):
+        with pytest.raises(RuntimeError):
+            replay._parse_args(_CLI + ["--attn-dp-size", str(bad)])
+    for removed in (["--tp-size", "4"], ["--dp-size", "2"]):
+        with pytest.raises(SystemExit):
+            replay._parse_args(_CLI + removed)
+    with pytest.raises(RuntimeError, match="replicas"):
+        replay._make_layout(8, 2, 1)
+    with pytest.raises(RuntimeError):
+        replay._make_layout(4, 1, 1)
+
+
+def test_config_fixed_tp8_dp1():
+    def config(model, attn_dp_size=1):
+        return replay._config(
+            SimpleNamespace(
+                model=model,
+                model_dir="/model",
+                tokenizer_dir="/tokenizer",
+                attn_dp_size=attn_dp_size,
+            )
+        )
+
+    qwen = config("qwen", 2)
+    assert (qwen["tp_size"], qwen["dp_size"], qwen["attn_dp_size"]) == (8, 1, 2)
+    assert "ep_size" not in qwen
+    assert qwen["language_model_only"] is True
+    assert qwen["cuda_graph_backend_decode"] == "disabled"
+    assert qwen["disable_overlap_schedule"] is True
+    assert qwen["ple_offload_backend"] == "pinned"
+    deepseek = config("deepseek", 8)
+    assert (deepseek["tp_size"], deepseek["dp_size"], deepseek["attn_dp_size"]) == (
+        8,
+        1,
+        8,
+    )
+    assert deepseek["ep_size"] == 8
+    assert "ple_offload_backend" not in deepseek
+
+    from sglang.srt.runtime_context import derive_parallel_widths
+
+    widths = derive_parallel_widths(
+        tp_size=deepseek["tp_size"],
+        attn_cp_size=1,
+        attn_dp_size=1,
+        moe_ep_size=deepseek["ep_size"],
+        moe_dp_size=1,
+        dcp_size=1,
+        dcp_enabled=False,
+    )
+    assert widths["attn_tp_size"] == 8
+    assert widths["moe_tp_size"] == 1
+    assert 2304 // widths["moe_tp_size"] % 128 == 0
+
+
+def test_all_four_attn_dp_shapes_validated(capsys):
+    shapes = {
+        1: ([3], [1], [1]),
+        2: ([2, 4], [1, 10], [1, 2]),
+        4: ([2, 3, 5, 4], [1, 10, 4, 18], [1, 2, 3, 1]),
+        8: (
+            [2, 3, 4, 2, 5, 3, 4, 2],
+            [1, 10, 4, 18, 7, 25, 2, 13],
+            [1, 2, 3, 1, 2, 1, 3, 2],
+        ),
+    }
+    for attn_dp_size, (completions, starts, strides) in shapes.items():
+        layout = replay._make_layout(8, 1, attn_dp_size)
+        # Groups differ in decode count, step ids (global forward_pass_id gaps
+        # from idle steps of another group) and payload bytes; only within-group
+        # consistency is required.
+        records = _layout_records(
+            layout,
+            completions,
+            starts=starts,
+            strides=strides,
+            bytes_by_group=[32 + group for group in range(attn_dp_size)],
+        )
+        replay._validate(records, set(_LAYERS), _PROMPT, completions, layout=layout)
+        out = capsys.readouterr().out
+        assert out.count("KV_GROUP") == attn_dp_size
+        assert out.count("status ok") == attn_dp_size
+        for group in range(attn_dp_size):
+            assert f"rid kv-probe-{group}" in out
+            assert f"ranks {layout.attn_tp_size}/{layout.attn_tp_size}" in out
+        groups_seen = {row["group"] for row in records}
+        assert groups_seen == set(range(attn_dp_size))
+        assert all(
+            row["rid"] == f"kv-probe-{row['group']}" for row in records
+        )
+
+
+def test_later_group_short_completion_is_not_a_missing_step(capsys):
+    # Group 0 finishes earlier; group 1 has idle steps recorded only as gaps in
+    # its forward_pass_id sequence, which must not be treated as missing steps.
+    layout = replay._make_layout(8, 1, 4)
+    completions = [2, 4, 2, 5]
+    records = _layout_records(
+        layout,
+        completions,
+        starts=[1, 12, 3, 30],
+        strides=[1, 3, 2, 4],
+    )
+    replay._validate(records, set(_LAYERS), _PROMPT, completions, layout=layout)
+    out = capsys.readouterr().out
+    assert out.count("KV_GROUP") == 4
+    assert out.count("status ok") == 4
+
+
+def test_within_group_disagreement_rejected():
+    layout = replay._make_layout(8, 1, 2)
+    completions = [3, 3]
+    records = _layout_records(layout, completions)
+    bad = [dict(row) for row in records]
+    for row in bad:
+        if row["rank"] == 5 and row["phase"] == "decode":
+            row["bytes"] = 64
+            break
+    with pytest.raises(RuntimeError, match="disagrees"):
+        replay._validate(bad, set(_LAYERS), _PROMPT, completions, layout=layout)
+
+
+def test_wrong_rank_mapping_and_group_ids_rejected():
+    layout = replay._make_layout(8, 1, 2)
+    completions = [3, 3]
+    records = _layout_records(layout, completions)
+
+    def mutated(rank_, **changes):
+        bad = [dict(row) for row in records]
+        for row in bad:
+            if row["rank"] == rank_:
+                row.update(changes)
+        return bad
+
+    # Rank 5 belongs to attention-DP group 1: never route it as group 0.
+    with pytest.raises(RuntimeError, match="misrouted rid"):
+        replay._validate(
+            mutated(5, rid="kv-probe-0"), set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+    with pytest.raises(RuntimeError, match="misrouted identity"):
+        replay._validate(
+            mutated(5, attn_dp_rank=0), set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+    with pytest.raises(RuntimeError, match="misrouted identity"):
+        replay._validate(
+            mutated(5, attn_tp_rank=0), set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+    with pytest.raises(RuntimeError, match="misrouted identity"):
+        replay._validate(
+            mutated(2, tp_rank=6), set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+    # ADP publishes the attention-DP group id as dp_rank; a mismatched claim
+    # is rejected. A replica dp_rank is still impossible on plain TP.
+    with pytest.raises(RuntimeError, match="dp_rank"):
+        replay._validate(
+            mutated(5, dp_rank=0), set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+    tp_layout = replay._make_layout(8, 1, 1)
+    tp_completions = [3]
+    tp_bad = [
+        dict(row, dp_rank=1) for row in _layout_records(tp_layout, tp_completions)
+    ]
+    with pytest.raises(RuntimeError, match="independent DP replicas"):
+        replay._validate(
+            tp_bad, set(_LAYERS), _PROMPT, tp_completions, layout=tp_layout
+        )
+    with pytest.raises(RuntimeError, match="misrouted identity"):
+        replay._validate(
+            mutated(5, group=0), set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+    # Wrong record rank moves the row into the wrong group.
+    with pytest.raises(RuntimeError, match="misrouted identity"):
+        replay._validate(
+            mutated(5, rank=0), set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+    # Wrong attention-local TP width.
+    bad_widths = [
+        dict(row, widths=dict(row["widths"], attn_tp_size=8)) for row in records
+    ]
+    with pytest.raises(RuntimeError, match="widths.attn_tp_size"):
+        replay._validate(
+            bad_widths, set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+
+
+def test_missing_active_step_and_totals_rejected():
+    layout = replay._make_layout(8, 1, 4)
+    completions = [2, 3, 4, 5]
+    records = _layout_records(
+        layout, completions, starts=[1, 10, 4, 18], strides=[1, 2, 3, 1]
+    )
+
+    # One active decode step missing on a single rank must not pass silently.
+    missing = [
+        row
+        for row in records
+        if not (
+            row["rank"] == 4
+            and row["group"] == 2
+            and row["phase"] == "decode"
+            and row["step"] == 10
+        )
+    ]
+    with pytest.raises(RuntimeError, match="decode steps"):
+        replay._validate(
+            missing, set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+
+    # A whole group missing its last decode step is caught by its completion.
+    short = [row for row in records if not (row["group"] == 3 and row["step"] == 22)]
+    with pytest.raises(RuntimeError, match="completion_tokens=5"):
+        replay._validate(short, set(_LAYERS), _PROMPT, completions, layout=layout)
+
+    # Wrong per-group completion count.
+    with pytest.raises(RuntimeError, match="decode steps"):
+        replay._validate(
+            records, set(_LAYERS), _PROMPT, [2, 3, 3, 5], layout=layout
+        )
+
+    # Wrong prompt total in one group.
+    bad_prompt = [dict(row) for row in records]
+    for row in bad_prompt:
+        if row["group"] == 1 and row["phase"] == "extend":
+            row["tokens"] = _PROMPT + 1
+    with pytest.raises(RuntimeError, match="prompt size"):
+        replay._validate(
+            bad_prompt, set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+
+    # Decode token totals must be exactly one token per completion step.
+    bad_decode = [dict(row) for row in records]
+    for row in bad_decode:
+        if row["group"] == 0 and row["phase"] == "decode":
+            row["tokens"] = 2
+            break
+    with pytest.raises(RuntimeError, match="expected 1"):
+        replay._validate(
+            bad_decode, set(_LAYERS), _PROMPT, completions, layout=layout
+        )
+
+    # Extend after decode is rejected even with matching totals.
+    reordered = []
+    for rank in _RANKS:
+        reordered.append(
+            _identity_record(rank, 1, "extend", {0: 1.0, 1: 1.0, 2: 1.0}, layout=layout, tokens=2)
+        )
+        reordered.append(
+            _identity_record(rank, 2, "decode", {0: 1.0, 1: 1.0, 2: 1.0}, layout=layout)
+        )
+        reordered.append(
+            _identity_record(rank, 3, "extend", {0: 1.0, 1: 1.0, 2: 1.0}, layout=layout, tokens=3)
+        )
+    with pytest.raises(RuntimeError, match="extend step after decode"):
+        replay._validate(reordered, set(_LAYERS), _PROMPT, [2], layout=None)
+
+
+def test_strict_layer_coverage_and_duplicates():
+    layout = replay._make_layout(8, 1, 4)
+    completions = [3, 3, 3, 3]
+    records = _layout_records(layout, completions)
+    missing = copy.deepcopy(records)
+    for row in missing:
+        if row["rank"] == 7 and row["phase"] == "extend":
+            del row["slack_ms"]["2"]
+            break
+    with pytest.raises(RuntimeError, match="missing last layer 2"):
+        replay._validate(missing, set(_LAYERS), _PROMPT, completions, layout=layout)
+    extra = copy.deepcopy(records)
+    for row in extra:
+        if row["rank"] == 1 and row["phase"] == "decode":
+            row["slack_ms"]["3"] = 1.0
+            break
+    with pytest.raises(RuntimeError, match="layer coverage mismatch"):
+        replay._validate(extra, set(_LAYERS), _PROMPT, completions, layout=layout)
+    duplicate = copy.deepcopy(records)
+    duplicate.append(dict(records[0]))
+    with pytest.raises(RuntimeError, match="duplicate steps"):
+        replay._validate(duplicate, set(_LAYERS), _PROMPT, completions, layout=layout)
+    missing_rank = [row for row in records if row["rank"] != 6]
+    with pytest.raises(RuntimeError, match="rank coverage"):
+        replay._validate(
+            missing_rank, set(_LAYERS), _PROMPT, completions, layout=layout
+        )
 
 
 def test_missing_last_layer_all_ranks_rejected(tmp_path):
@@ -131,7 +540,6 @@ def test_compressed_timing_telemetry_is_accepted():
             }
         }
     replay._validate(records, set(_LAYERS), _PROMPT, _COMPLETION)
-    # DeepSeek / off-boundary steps carry an empty mapping.
     for row in records:
         row["compressed_timing_ms"] = {}
     replay._validate(records, set(_LAYERS), _PROMPT, _COMPLETION)
@@ -164,23 +572,18 @@ def test_deepseek_expected_layers_follow_v41_normalization(tmp_path):
         (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
         return replay._load_expected_layers("deepseek", tmp_path)
 
-    # Flat config with an unrelated vision depth.
     assert load(
         {"num_hidden_layers": 3, "vision_config": {"num_hidden_layers": 9}}
     ) == {0, 1, 2}
-    # Nested text_config wins over the vision tower.
     assert load(
         {
             "text_config": {"num_hidden_layers": 4},
             "vision_config": {"num_hidden_layers": 9},
         }
     ) == {0, 1, 2, 3}
-    # Top-level num_hidden_layers overrides the nested text_config value.
     assert load(
         {"text_config": {"num_hidden_layers": 4}, "num_hidden_layers": 2}
     ) == {0, 1}
-
-    # No default count and no fallback to the vision tower.
     for bad in (
         {"model_type": "deepseek_v41"},
         {"text_config": {}},
@@ -200,44 +603,6 @@ def test_deepseek_expected_layers_follow_v41_normalization(tmp_path):
     (tmp_path / "config.json").write_text("{not json", encoding="utf-8")
     with pytest.raises(RuntimeError):
         replay._load_expected_layers("deepseek", tmp_path)
-
-
-def test_launch_flags():
-    def args(model):
-        return SimpleNamespace(
-            model=model, model_dir="/model", tokenizer_dir="/tokenizer"
-        )
-
-    qwen = replay._config(args("qwen"))
-    assert qwen["tp_size"] == 8
-    assert qwen["language_model_only"] is True
-    assert qwen["cuda_graph_backend_decode"] == "disabled"
-    assert qwen["cuda_graph_backend_prefill"] == "disabled"
-    assert qwen["disable_overlap_schedule"] is True
-    assert qwen["ple_offload_backend"] == "pinned"
-    deepseek = replay._config(args("deepseek"))
-    assert deepseek["tp_size"] == 8
-    assert deepseek["language_model_only"] is True
-    assert deepseek["cuda_graph_backend_decode"] == "disabled"
-    assert deepseek["disable_overlap_schedule"] is True
-    assert "ple_offload_backend" not in deepseek
-    assert "ep_size" not in qwen
-    assert deepseek["ep_size"] == 8
-
-    from sglang.srt.runtime_context import derive_parallel_widths
-
-    widths = derive_parallel_widths(
-        tp_size=deepseek["tp_size"],
-        attn_cp_size=1,
-        attn_dp_size=1,
-        moe_ep_size=deepseek["ep_size"],
-        moe_dp_size=1,
-        dcp_size=1,
-        dcp_enabled=False,
-    )
-    assert widths["attn_tp_size"] == 8
-    assert widths["moe_tp_size"] == 1
-    assert 2304 // widths["moe_tp_size"] % 128 == 0
 
 
 def test_deepseek_encoder_arguments(monkeypatch):
@@ -265,3 +630,295 @@ def test_deepseek_encoder_arguments(monkeypatch):
     assert replay._encode_request("deepseek", tok, {"messages": messages}) == [7, 8, 9]
     assert calls["factory"] == ("dsv41", tok)
     assert calls["payload"] == {"messages": messages, "thinking": False}
+
+
+def test_probe_requests_and_engine_loop():
+    calls = []
+
+    class FakeLoop:
+        def __init__(self):
+            self.loop = asyncio.new_event_loop()
+            self.used = 0
+
+        def is_closed(self):
+            return self.loop.is_closed()
+
+        def is_running(self):
+            return self.loop.is_running()
+
+        def run_until_complete(self, coro):
+            self.used += 1
+            return self.loop.run_until_complete(coro)
+
+        def close(self):
+            self.loop.close()
+
+    class FakeEngine:
+        def __init__(self):
+            self.loop = FakeLoop()
+            self.active = 0
+            self.max_active = 0
+
+        async def async_generate(self, **kwargs):
+            calls.append(kwargs)
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            await asyncio.sleep(0.01)
+            self.active -= 1
+            return {"meta_info": {"completion_tokens": 3}}
+
+    engine = FakeEngine()
+    try:
+        requests = replay._probe_requests(
+            [1, 2, 3], {"temperature": 0, "top_p": 1}, 1
+        )
+        results = replay._run_requests(engine, requests)
+        assert engine.loop.used == 1
+        assert len(calls) == 1
+        assert calls[0]["rid"] == "kv-probe-0"
+        assert "routed_dp_rank" not in calls[0]
+        assert calls[0]["input_ids"] == [1, 2, 3]
+        assert replay._completion_tokens(results[0], 0) == 3
+    finally:
+        engine.loop.close()
+
+    calls.clear()
+    engine = FakeEngine()
+    try:
+        requests = replay._probe_requests(
+            [1, 2, 3], {"temperature": 0, "top_p": 1}, 4
+        )
+        results = replay._run_requests(engine, requests)
+        assert engine.loop.used == 1
+        assert engine.max_active == 4
+        assert [call["rid"] for call in calls] == [
+            f"kv-probe-{group}" for group in range(4)
+        ]
+        assert [call["routed_dp_rank"] for call in calls] == [0, 1, 2, 3]
+        assert all(call["input_ids"] == [1, 2, 3] for call in calls)
+        assert len({id(call["input_ids"]) for call in calls}) == 4
+        assert [replay._completion_tokens(r, i) for i, r in enumerate(results)] == [
+            3,
+            3,
+            3,
+            3,
+        ]
+    finally:
+        engine.loop.close()
+
+    with pytest.raises(RuntimeError, match="no event loop"):
+        replay._run_requests(SimpleNamespace(async_generate=None), [])
+
+
+def _fake_parallel(
+    tp_size=8,
+    dp_size=1,
+    attn_dp_size=1,
+    *,
+    tp_rank=0,
+    dp_rank=None,
+    attn_dp_rank=0,
+    attn_tp_rank=0,
+    ep_size=1,
+    **overrides,
+):
+    base = {
+        "tp_size": tp_size,
+        "dp_size": dp_size,
+        "attn_dp_size": attn_dp_size,
+        "attn_tp_size": tp_size // attn_dp_size
+        if attn_dp_size > 0 and tp_size % attn_dp_size == 0
+        else 1,
+        "attn_cp_size": 1,
+        "attn_dcp_size": 1,
+        "pp_size": 1,
+        "ep_size": ep_size,
+        "moe_ep_size": ep_size,
+        "tp_rank": tp_rank,
+        "dp_rank": dp_rank,
+        "attn_dp_rank": attn_dp_rank,
+        "attn_tp_rank": attn_tp_rank,
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+_UNSET = object()
+
+
+def _real_parallel(attn_dp_size, tp_rank, *, dp_rank=_UNSET):
+    """Build a parallel view from the runtime's real rank derivation."""
+    attn_tp_rank, attn_dp_rank = derive_attention_ranks(
+        tp_rank=tp_rank, attn_tp_size=8 // attn_dp_size, attn_cp_size=1
+    )
+    if dp_rank is _UNSET:
+        # The DP-attention controller publishes the attention-DP group id as
+        # the scheduler dp_rank even with dp_size=1.
+        dp_rank = attn_dp_rank if attn_dp_size > 1 else None
+    return _fake_parallel(
+        8,
+        1,
+        attn_dp_size,
+        tp_rank=tp_rank,
+        dp_rank=dp_rank,
+        attn_dp_rank=attn_dp_rank,
+        attn_tp_rank=attn_tp_rank,
+    )
+
+
+def test_probe_attn_dp_shapes_and_rank_mapping():
+    for attn_dp_size in (1, 2, 4, 8):
+        attn_tp = 8 // attn_dp_size
+        for tp_rank in range(8):
+            attn_tp_rank, attn_dp_rank = derive_attention_ranks(
+                tp_rank=tp_rank, attn_tp_size=attn_tp, attn_cp_size=1
+            )
+            info = probe._parallel_info(_real_parallel(attn_dp_size, tp_rank))
+            assert info["rank"] == tp_rank
+            assert info["tp_rank"] == tp_rank
+            assert info["group"] == attn_dp_rank == tp_rank // attn_tp
+            assert info["attn_dp_rank"] == attn_dp_rank == tp_rank // attn_tp
+            assert info["attn_tp_rank"] == attn_tp_rank == tp_rank % attn_tp
+            if attn_dp_size > 1:
+                assert info["dp_rank"] == attn_dp_rank == tp_rank // attn_tp
+            else:
+                assert info["dp_rank"] is None
+                zero = probe._parallel_info(_real_parallel(1, tp_rank, dp_rank=0))
+                assert zero["dp_rank"] == 0
+            assert info["widths"] == {
+                "tp_size": 8,
+                "dp_size": 1,
+                "attn_dp_size": attn_dp_size,
+                "attn_tp_size": attn_tp,
+                "ep_size": 1,
+                "moe_ep_size": 1,
+            }
+
+
+def test_real_adp_rank_contract_probe_and_replay():
+    for attn_dp_size in (1, 2, 4, 8):
+        layout = replay._make_layout(8, 1, attn_dp_size)
+        attn_tp = 8 // attn_dp_size
+        for rank in range(8):
+            attn_tp_rank, attn_dp_rank = derive_attention_ranks(
+                tp_rank=rank, attn_tp_size=attn_tp, attn_cp_size=1
+            )
+            info = probe._parallel_info(_real_parallel(attn_dp_size, rank))
+            assert info["tp_rank"] == rank
+            assert info["attn_dp_rank"] == attn_dp_rank == rank // attn_tp
+            assert info["attn_tp_rank"] == attn_tp_rank == rank % attn_tp
+            assert info["group"] == attn_dp_rank
+            if attn_dp_size > 1:
+                assert info["dp_rank"] == attn_dp_rank == rank // attn_tp
+            else:
+                assert info["dp_rank"] is None
+            record = {
+                "tp_rank": info["tp_rank"],
+                "dp_rank": info["dp_rank"],
+                "attn_dp_rank": info["attn_dp_rank"],
+                "attn_tp_rank": info["attn_tp_rank"],
+                "group": info["group"],
+                "widths": info["widths"],
+                "rid": f"kv-probe-{info['group']}",
+            }
+            assert record["rid"] == f"kv-probe-{attn_dp_rank}"
+            replay._check_identity(record, layout, rank)
+
+            bad_rid = (
+                f"kv-probe-{(attn_dp_rank + 1) % attn_dp_size}"
+                if attn_dp_size > 1
+                else "kv-probe-1"
+            )
+            with pytest.raises(RuntimeError, match="misrouted rid"):
+                replay._check_identity(dict(record, rid=bad_rid), layout, rank)
+
+            if attn_dp_size > 1:
+                wrong = (attn_dp_rank + 1) % attn_dp_size
+                with pytest.raises(RuntimeError, match="dp_rank="):
+                    probe._parallel_info(
+                        _real_parallel(attn_dp_size, rank, dp_rank=wrong)
+                    )
+                with pytest.raises(RuntimeError, match="dp_rank="):
+                    replay._check_identity(dict(record, dp_rank=wrong), layout, rank)
+                with pytest.raises(RuntimeError, match="dp_rank="):
+                    probe._parallel_info(
+                        _real_parallel(attn_dp_size, rank, dp_rank=None)
+                    )
+                with pytest.raises(RuntimeError, match="dp_rank="):
+                    replay._check_identity(dict(record, dp_rank=None), layout, rank)
+            else:
+                with pytest.raises(RuntimeError, match="independent DP replicas"):
+                    probe._parallel_info(_real_parallel(1, rank, dp_rank=1))
+                with pytest.raises(RuntimeError, match="independent DP replicas"):
+                    replay._check_identity(dict(record, dp_rank=1), layout, rank)
+
+
+def test_probe_wrong_mapping_and_replicas_rejected():
+    for bad in (
+        # attention rank does not match tp_rank layout
+        _fake_parallel(8, 1, 2, tp_rank=6, attn_dp_rank=0, attn_tp_rank=2),
+        _fake_parallel(8, 1, 2, tp_rank=6, attn_dp_rank=1, attn_tp_rank=1),
+        _fake_parallel(8, 1, 4, tp_rank=3, attn_dp_rank=0, attn_tp_rank=1),
+        # ADP dp_rank must match the attention-DP group id, never None
+        _real_parallel(2, 6, dp_rank=None),
+        _real_parallel(8, 5, dp_rank=4),
+        # a replica dp_rank is still impossible on plain TP
+        _fake_parallel(8, 1, 1, tp_rank=0, attn_tp_rank=0, dp_rank=1),
+        # independent DP replicas are rejected outright
+        _fake_parallel(8, 2, 1, tp_rank=0, dp_rank=0, attn_tp_rank=0),
+        _fake_parallel(4, 2, 1, tp_rank=1, dp_rank=1, attn_tp_rank=1),
+        # fixed TP=8 cell and supported 1/2/4/8 attention-DP sizes only
+        _fake_parallel(4, 1, 1, tp_rank=0, attn_tp_rank=0),
+        _fake_parallel(8, 1, 3, tp_rank=0, attn_tp_rank=0),
+        _fake_parallel(8, 1, 16, tp_rank=0, attn_tp_rank=0),
+        # CP / DCP / PP unsupported
+        _fake_parallel(8, 1, 1, tp_rank=0, attn_tp_rank=0, attn_cp_size=2),
+        _fake_parallel(8, 1, 1, tp_rank=0, attn_tp_rank=0, attn_dcp_size=2),
+        _fake_parallel(8, 1, 1, tp_rank=0, attn_tp_rank=0, pp_size=2),
+    ):
+        with pytest.raises(RuntimeError):
+            probe._parallel_info(bad)
+
+    runner = SimpleNamespace(is_draft_worker=False, spec_algorithm=None)
+    batch = SimpleNamespace(spec_info=None)
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(
+            probe,
+            "_parallel_config",
+            lambda: _real_parallel(2, 5),
+        )
+        assert probe._check_parallel(runner, batch)["group"] == 1
+        monkeypatch.setattr(
+            probe,
+            "_parallel_config",
+            lambda: _fake_parallel(
+                8,
+                1,
+                2,
+                tp_rank=5,
+                dp_rank=1,
+                attn_dp_rank=1,
+                attn_tp_rank=1,
+                pp_size=2,
+            ),
+        )
+        with pytest.raises(RuntimeError, match="pp_size"):
+            probe._check_parallel(runner, batch)
+    finally:
+        monkeypatch.undo()
+
+
+def test_probe_idle_steps_are_ignored():
+    idle = SimpleNamespace(
+        is_idle=lambda: True, is_decode=lambda: False, is_extend=lambda: False
+    )
+    assert probe._phase(SimpleNamespace(forward_mode=idle)) is None
+    decode = SimpleNamespace(
+        is_idle=lambda: False, is_decode=lambda: True, is_extend=lambda: False
+    )
+    assert probe._phase(SimpleNamespace(forward_mode=decode)) == "decode"
+    extend = SimpleNamespace(
+        is_idle=lambda: False, is_decode=lambda: False, is_extend=lambda: True
+    )
+    assert probe._phase(SimpleNamespace(forward_mode=extend)) == "extend"

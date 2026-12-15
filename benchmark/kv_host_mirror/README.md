@@ -3,7 +3,8 @@
 `probe.py` is a benchmark-only opt-in wrapper that attaches the existing
 per-layer `AsyncKVHostPool` mirror to real `ModelRunner.forward` calls. It does
 not modify production code and supports only plain unpadded eager TP on CUDA for
-Qwen4 QSA and DeepSeek-V4.1 pools.
+Qwen4 QSA and DeepSeek-V4.1 pools in a fixed 8-GPU cell (`tp_size=8`,
+`dp_size=1`) with attention DP (`attn_dp_size` 1, 2, 4 or 8).
 
 ## Activation
 
@@ -31,8 +32,12 @@ returns the original `ModelRunner.forward` result.
 
 ## Scope and behavior
 
-- Skipped: `forward_mode.is_idle()` batches.
-- Rejected: draft workers, speculative decoding, CUDA graph capture/batches, DP,
+- Skipped: `forward_mode.is_idle()` batches. An idle step for another
+  attention-DP group is ignored and may leave a gap in the global
+  `forward_pass_id` sequence; it is never mistaken for a missing active step.
+- Rejected: draft workers, speculative decoding, CUDA graph capture/batches,
+  independent DP replicas (`dp_size != 1`), attention-DP sizes other than
+  1/2/4/8, attention ranks that do not match the attention-local TP layout,
   CP, pipeline > 1, padded batches, and unsupported pool layouts.
 - Plans are built before the forward (outside layer timing). Qwen4 QSA uses
   `batch.out_cache_loc.long().flatten()` plus explicit zero-based logical
@@ -75,10 +80,14 @@ returns the original `ModelRunner.forward` result.
   full-history claim.
 - JSONL is appended per rank to `rank{rank}.jsonl` in `KV_PROBE_DIR`, using
   `torch.distributed.get_rank()` when initialized (rank 0 otherwise). Keys:
-  `rank`, `step`, `phase`, `slack_ms`, `compressed_timing_ms`, `hidden`,
-  `tokens`, `bytes`, `verified`. `tokens` is mirrored slots; `bytes` is the host
-  mirror payload copied for that step; `slack_ms` maps layer id to event slack
-  milliseconds.
+  `rank`, `tp_rank`, `dp_rank`, `attn_dp_rank`, `attn_tp_rank`, `group`,
+  `widths`, `rid`, `step`, `phase`, `slack_ms`, `compressed_timing_ms`,
+  `hidden`, `tokens`, `bytes`, `verified`. Rank identity comes from
+  `runtime_context` (`tp_rank`, `attn_dp_rank`, `attn_tp_rank`); `group` is the
+  attention-DP group id derived from the TP rank. `step` is
+  `forward_pass_id + 1` and may have gaps when other attention-DP groups ran
+  idle steps. `tokens` is mirrored slots; `bytes` is the host mirror payload
+  copied for that step; `slack_ms` maps layer id to event slack milliseconds.
 
 ## Mirror lifetime and release
 
@@ -142,12 +151,27 @@ prefill/decode disaggregation is rejected for non-DeepSeek-V4.1 models, and
 combined with it. Qwen adds explicit high reasoning effort
 (`reasoning_effort="high"`); DeepSeek encodes requests with
 `DeepSeekRecipe.from_hf_tokenizer("dsv41", tok).encode(..., thinking=False)`.
-Both use TP=8, eager mode (CUDA graphs and overlap scheduling disabled).
-DeepSeek additionally sets `ep_size=8` (expert parallel over the same 8 ranks,
-`moe_tp_size=1`) so its MoE partition `2304 // moe_tp_size` stays a multiple
-of 128, as `Mxfp4FlashinferCutlassMoEMethod` requires; Qwen leaves `ep_size`
-unset (EP1). Timings from different EP placements are not speed-comparable, so
-do not compare DeepSeek EP8 results against EP1 runs or against Qwen.
+Both use TP=8 with no independent DP replicas (`dp_size=1`), eager mode (CUDA
+graphs and overlap scheduling disabled).
+`--attn-dp-size` (default 1) selects 1, 2, 4 or 8 attention-DP groups inside
+the same 8-GPU cell. DeepSeek sets `ep_size=8` (expert parallel over the same 8
+ranks, `moe_tp_size=1`) so its MoE partition `2304 // moe_tp_size` stays a
+multiple of 128, as `Mxfp4FlashinferCutlassMoEMethod` requires; Qwen leaves
+`ep_size` unset (EP1). Timings from different EP placements are not
+speed-comparable, so do not compare DeepSeek EP8 results against EP1 runs or
+against Qwen.
+
+### Attention DP vs independent DP replicas
+
+Attention DP splits the fixed 8-GPU TP=8 cell into `attn_dp_size` attention-DP
+groups of `attn_tp_size = 8 // attn_dp_size` ranks each. Every group runs the
+same TP forward on its own request in the same 8 processes:
+`attn_dp_rank = tp_rank // attn_tp_size` and
+`attn_tp_rank = tp_rank % attn_tp_size`. The launcher fixes `dp_size=1`.
+When Attention DP is active, the controller passes the attention group
+number as the scheduler's `dp_rank`. Check it against `attn_dp_rank`.
+With a single attention group the scheduler may report `None` or zero.
+Both the probe and the launcher reject independent replicas (`dp_size > 1`).
 
 The expected layer set is read independently from `config.json` in
 `--model-dir`: Qwen from `text_config.layer_types` (or
@@ -158,14 +182,23 @@ nested `text_config` layouts resolve the same way, a top-level
 `num_hidden_layers` is ignored. There is no default layer count: a missing,
 zero, negative or non-integer count, or a malformed config, fails the launch.
 
-The launcher fails unless the logs prove: all 8 ranks present, both `extend`
+The launcher issues exactly one request per attention-DP group with the same
+first prompt (`input_ids`), a group-specific `rid` (`kv-probe-{group}`) and,
+when `attn_dp_size > 1`, `routed_dp_rank = group`; requests are driven through
+`engine.loop.run_until_complete(...)`. It fails unless the logs prove, per
+group: every attention-local rank present and correctly mapped (`tp_rank`,
+`attn_dp_rank`, `attn_tp_rank`, `widths`, group-specific `rid`), both `extend`
 and `decode` phases with a verified step per phase and rank, every expected
 layer covered in every record including the last layer, finite non-negative
-`slack_ms` everywhere, contiguous steps with no duplicates, chunked `extend`
-tokens summing to the prompt length with no `extend` after `decode`, decode
-steps equal to `completion_tokens - 1`, rank agreement on
-steps/phases/layers/bytes, and non-empty probe data. No warmup request is issued
-or measured. Missing or stale data fails instead of passing vacuously.
+`slack_ms` everywhere, no duplicate or missing logical request steps, chunked
+`extend` tokens summing exactly to the prompt length with no `extend` after
+`decode`, decode steps equal to that group's `completion_tokens - 1` with
+exactly one decode token per step, within-group rank agreement on
+steps/phases/layers/bytes, and non-empty probe data. Step ids are global
+`forward_pass_id` values and may have gaps from idle steps of another group;
+each group may have a different decode count and step set, and comparisons
+never cross group ids. No warmup request is issued or measured. Missing or
+stale data fails instead of passing vacuously.
 
 ## Limits
 
@@ -177,8 +210,9 @@ EP8 and Qwen at EP1, so event slack is only meaningful within one placement:
 never present a speed comparison between runs with different EP sizes. Plan compaction
 runs once during setup
 outside timed layers and may add a device synchronization there; that setup cost
-is not part of the layer timing. This adapter covers TP-only eager steps, does
-not validate graph/speculative/DP/CP paths, only checks bitwise correctness on
+is not part of the layer timing. This adapter covers eager TP=8 steps with
+attention DP 1/2/4/8, does not validate independent-replica DP,
+graph/speculative/CP paths, only checks bitwise correctness on
 the first step per phase and the first Qwen index group (not full history),
 does not support retracted/resumed requests, and does not measure host
 interference or wall-clock latency. Native host rows are released through the

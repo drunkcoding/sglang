@@ -281,3 +281,9 @@ and places padding last. It cannot fix a difference in which keys were selected.
 The hook checks layer coverage and is removed after each forward. Use
 `KV_OUTPUT_IDS` for this diagnostic. Its instrumented timings cannot qualify
 the ordinary performance path, and a matching output does not imply equal logits.
+
+For a separate engine-level control, use
+`--paired --greedy --deterministic-inference` without the sorting hook.
+This changes multiple engine choices, including collective reductions and
+batch-invariant kernels. Compare repeats within this mode separately from
+the original eager measurements.

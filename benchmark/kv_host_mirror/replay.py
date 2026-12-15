@@ -144,6 +144,11 @@ def _parse_args(argv=None):
         action="store_true",
         help="Greedy diagnostic only: sort selected QSA indices on both arms",
     )
+    parser.add_argument(
+        "--deterministic-inference",
+        action="store_true",
+        help="Use the engine's deterministic mode in both greedy arms",
+    )
     parser.add_argument("--model-dir", required=True)
     parser.add_argument("--tokenizer-dir", required=True)
     parser.add_argument("--request-file", required=True)
@@ -160,6 +165,10 @@ def _parse_args(argv=None):
         help="Attention-DP groups over the selected TP cell (1, 2, 4 or 8).",
     )
     args = parser.parse_args(argv)
+    if args.deterministic_inference and (
+        not args.greedy or args.canonical_qsa or args.layerwise or args.profile_decode
+    ):
+        parser.error("--deterministic-inference requires plain --paired --greedy")
     if args.canonical_qsa and (
         not args.greedy or args.layerwise or args.profile_decode
     ):
@@ -307,6 +316,8 @@ def _config(args):
         disable_overlap_schedule=True,
     )
     if qwen:
+        if getattr(args, "deterministic_inference", False):
+            config["enable_deterministic_inference"] = True
         config.update(
             dtype="bfloat16",
             attention_backend="triton",

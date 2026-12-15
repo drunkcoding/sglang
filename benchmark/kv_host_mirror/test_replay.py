@@ -1226,3 +1226,17 @@ def test_canonical_qsa_preserves_padding_multiplicity_and_input():
             [-1] * 4,
         ]
         assert torch.equal(orig, ids)
+
+
+def test_deterministic_greedy_uses_engine_flag_only_when_requested():
+    args = _CLI + ["--paired", "--greedy"]
+    assert "enable_deterministic_inference" not in replay._config(
+        replay._parse_args(args)
+    )
+    flags = args + ["--deterministic-inference"]
+    assert (
+        replay._config(replay._parse_args(flags))["enable_deterministic_inference"]
+        is True
+    )
+    with pytest.raises(SystemExit):
+        replay._parse_args(flags + ["--canonical-qsa"])

@@ -300,21 +300,17 @@ class Schedule(msgspec.Struct):
     cb_decode_horizon_tokens: A[
         Optional[int],
         (
-            "Opt-in short decode KV headroom (H) for continuous-batching "
-            "admission. When set, running-decode reserves are capped at H "
-            "tokens per request instead of the long clipped max_new estimate, "
-            "and a new prefill pass against a non-empty decode batch requires "
-            "free KV for the candidate prefill plus H * running_decode_bs. "
-            "Typical: 512. Unset keeps legacy long-horizon reserves."
+            "Cap predicted decode KV growth per sequence at H tokens on each "
+            "admission pass. Preserves beam group capacity and next-step safety "
+            "checks. This is a lookahead, not a periodic timer or guarantee."
         ),
     ] = None
     min_prefill_compute_tokens: A[
         Optional[int],
         (
-            "Opt-in minimum net prefill tokens (X) before opening a new prefill "
-            "pass while decode is running. Avoids admitting memory-bound crumb "
-            "prefills that shrink decode without saturating compute. Often set "
-            "near --chunked-prefill-size. Unset disables the gate. Pair with "
-            "--cb-decode-horizon-tokens for the full control law."
+            "Target minimum scheduled prefill rows (including replay) during "
+            "decode. Defer up to eight feasible passes. Continuations, host "
+            "transfers, sessions, priority preemption and dLLM can proceed "
+            "below the target. Unset disables deferral."
         ),
     ] = None

@@ -141,6 +141,10 @@ from sglang.srt.layers.quantization.fp8_utils import initialize_fp8_gemm_config
 from sglang.srt.layers.quantization.unquant import initialize_bf16_gemm_config
 from sglang.srt.lora.lora_drainer import LoRADrainer
 from sglang.srt.lora.lora_overlap_loader import LoRAOverlapLoader
+from sglang.srt.managers.cb_compute_bound_admission import (
+    MAX_DEFERRED_PASSES,
+    PrefillPack,
+)
 from sglang.srt.managers.deferred_output import ResponseCompletion
 from sglang.srt.managers.disagg_service import maybe_create_ascend_config_store
 from sglang.srt.managers.hisparse_coordinator import HiSparseCoordinator
@@ -1402,6 +1406,7 @@ class Scheduler(
         self._pd_role_switch_unhealthy = False
         # Set by the ShutdownReq handler to break the event loop for graceful shutdown.
         self.gracefully_exit = False
+        self._cb_deferred_passes = 0
         self.waiting_queue = IndexedReqList(ListKind.WAITING, abort=self._abort_waiting)
         # Read on every prefill pass, so cache it.
         self.log_schedule_decisions = get_observability().log_schedule_decisions
@@ -4720,6 +4725,19 @@ class Scheduler(
                     ),
                 )
 
+        # Select once, in policy order, including lazy bounded-LPM fallback.
+        # Only a new pack against active decode can be deferred. Continuations
+        # and dLLM's separate phase protocol must always make progress.
+        pack = None
+        if (
+            running_bs
+            and resumed_req is None
+            and self.dllm_config is None
+            and get_schedule().min_prefill_compute_tokens
+            and self._cb_deferred_passes < MAX_DEFERRED_PASSES
+        ):
+            pack = adder.cb_pack = PrefillPack()
+
         mamba_allocator = self.token_to_kv_pool_allocator.state_slots
         if mamba_allocator is not None:
             mamba_allocator.alloc_group_begin(len(self.waiting_queue))
@@ -4738,39 +4756,6 @@ class Scheduler(
             if bounded_active
             else self.waiting_queue
         )
-        # Opt-in compute-bound CB gate (pass-level): while decode is running and
-        # no chunk is already admitted, skip opening a crumb prefill pass.
-        if (
-            resumed_req is None
-            and not adder.can_run_list
-            and (
-                adder.min_prefill_compute_tokens > 0
-                or adder.cb_decode_horizon_tokens > 0
-            )
-            and running_bs > 0
-        ):
-            chunk_cap = (
-                adder.rem_chunk_tokens
-                if adder.rem_chunk_tokens is not None
-                else adder.rem_input_tokens
-            )
-            estimated = 0
-            for waiting in candidates:
-                host_hit = int(getattr(waiting, "host_hit_length", 0) or 0)
-                net = max(
-                    0,
-                    len(waiting.full_untruncated_fill_ids)
-                    - waiting.prefix_len
-                    - host_hit,
-                )
-                estimated += net
-                if chunk_cap is not None and estimated >= chunk_cap:
-                    estimated = int(chunk_cap)
-                    break
-            if not adder.compute_bound_allows_new_prefill(
-                candidate_prefill_tokens=estimated
-            ):
-                return None, running_batch
         for req in candidates:
             if bounded_active and not self.policy.allows_admission(req):
                 break
@@ -4866,11 +4851,22 @@ class Scheduler(
                     if bounded_active:
                         self.policy.mark_admission_skipped(req)
                     continue
+            if pack is not None:
+                previous_end = req.extend_end
+                # A host transfer or session binding must retain its consumer.
+                must_run = req.needs_host_load_back() or req.session is not None
             res = adder.add_one_req(
                 req,
                 has_chunked_req=(self.chunked_req is not None),
                 truncation_align_size=self.truncation_align_size,
             )
+
+            if (
+                pack is not None
+                and adder.can_run_list
+                and adder.can_run_list[-1] is req
+            ):
+                pack.record(req, previous_end, must_run)
 
             if self.enable_lora:
                 running_loras.add(req.lora_id)
@@ -4909,6 +4905,15 @@ class Scheduler(
 
         if mamba_allocator is not None:
             mamba_allocator.alloc_group_end()
+
+        # Group allocation is closed before any threshold rejection. No queue
+        # ownership was transferred. The tentative budget dies with this adder.
+        if pack is not None and not pack.finish(adder, self._drop_unadmitted_match):
+            self._cb_deferred_passes += 1
+            running_batch.batch_is_full = False
+            return None, running_batch
+        if adder.can_run_list:
+            self._cb_deferred_passes = 0
 
         # Update waiting queue
         can_run_list: List[Req] = adder.can_run_list

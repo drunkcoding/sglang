@@ -139,8 +139,12 @@ class AsyncKVHostPool:
         self._layers, self._layer_set = [], set()
         self._actions, self._sources, self._indices = {}, {}, {}
         self._prebound_fused_kv = {}
+        self._publish_components = {}
         self._status, self._producer_streams = {}, {}
         self._start_events, self._end_events, self._copy_events = {}, {}, {}
+        self._last_copy_event = None
+        self._last_end_events = {}
+        self._last_early_start_events = {}
         self._early_layers = set()
         self._early_status = {}
         self._early_start_events, self._early_done_events = {}, {}
@@ -247,7 +251,15 @@ class AsyncKVHostPool:
                 action_k.device_rows,
             )
             if prepared is not None:
-                prebound[layer] = prepared
+                # Deduplicate shared index tensors and skip zero-copy view
+                # source_override (shares CUDA storage with action.source).
+                record_tensors = [action_k.host_rows, action_k.device_rows]
+                if action_v.host_rows is not action_k.host_rows:
+                    record_tensors.append(action_v.host_rows)
+                record_tensors.append(action_k.source)
+                if action_v.source is not action_k.source:
+                    record_tensors.append(action_v.source)
+                prebound[layer] = (prepared, tuple(record_tensors))
         self._actions = actions
         self._prebound_fused_kv = prebound
         self._sources, self._indices = sources, indices
@@ -256,6 +268,9 @@ class AsyncKVHostPool:
         self._start_events = events(self._start_events)
         self._end_events = events(self._end_events)
         self._copy_events = events(self._copy_events)
+        self._last_copy_event = None
+        self._last_end_events = {}
+        self._last_early_start_events = {}
         # Only Qwen4-style plans carrying the full k/v/index triple use the
         # two-stage early compressed-index path; every other plan (including
         # DeepSeek-V4.1) keeps publishing all components at publish() time.
@@ -263,6 +278,14 @@ class AsyncKVHostPool:
             layer
             for layer, comps in parsed.items()
             if {"k", "v", "index"} <= set(comps)
+        }
+        self._publish_components = {
+            layer: (
+                tuple(comp for comp in actions[layer] if comp != "index")
+                if layer in self._early_layers
+                else tuple(actions[layer])
+            )
+            for layer in self._layers
         }
         self._early_status = {layer: "pending" for layer in self._early_layers}
         self._early_start_events = self._early_timing_events(
@@ -351,23 +374,35 @@ class AsyncKVHostPool:
             return None
         return action_k, action_v
 
+    def has_early_layer(self, layer) -> bool:
+        """Fast check for whether ``layer`` has early compressed-K work."""
+        return layer in self._early_layers
+
     def _enqueue_copy(self, layer, components):
         """Queue native row copies for ``components`` on the single copy stream."""
-        with torch.cuda.stream(self._copy_stream):
-            for comp in components:
-                action = self._actions[layer][comp]
-                action.host_rows.record_stream(self._copy_stream)
-                action.device_rows.record_stream(self._copy_stream)
-                action.source.record_stream(self._copy_stream)
-                if action.source_override is not None:
-                    action.source_override.record_stream(self._copy_stream)
+        copy_stream = self._copy_stream
+        with torch.cuda.stream(copy_stream):
             if (
                 len(components) == 2
-                and set(components) == {"k", "v"}
+                and (
+                    (components[0] == "k" and components[1] == "v")
+                    or (components[0] == "v" and components[1] == "k")
+                )
                 and layer in self._prebound_fused_kv
             ):
-                self._prebound_fused_kv[layer]()
+                prepared, record_tensors = self._prebound_fused_kv[layer]
+                for tensor in record_tensors:
+                    tensor.record_stream(copy_stream)
+                prepared()
                 return
+            layer_actions = self._actions[layer]
+            for comp in components:
+                action = layer_actions[comp]
+                action.host_rows.record_stream(copy_stream)
+                action.device_rows.record_stream(copy_stream)
+                action.source.record_stream(copy_stream)
+                if action.source_override is not None:
+                    action.source_override.record_stream(copy_stream)
             fused = self._fused_kv_action_pair(layer, components)
             if fused is not None:
                 action_k, action_v = fused
@@ -383,7 +418,7 @@ class AsyncKVHostPool:
                 ):
                     return
             for comp in components:
-                action = self._actions[layer][comp]
+                action = layer_actions[comp]
                 action.pool.backup_rows_per_layer(
                     action.host_rows,
                     action.device_rows,
@@ -403,7 +438,7 @@ class AsyncKVHostPool:
         """
         with self._lock:
             self._ensure_usable()
-            with self._guard():
+            try:
                 self._refuse_capture()
                 if self._state != "active":
                     raise RuntimeError("publish_compressed_k() requires active step")
@@ -416,17 +451,24 @@ class AsyncKVHostPool:
                         f"duplicate publish_compressed_k for layer {layer}"
                     )
                 producer = self._producer_stream()
-                self._early_start_events[layer].record(producer)
-                self._copy_stream.wait_event(self._early_start_events[layer])
+                early_start = self._early_start_events[layer]
+                early_done = self._early_done_events[layer]
+                early_start.record(producer)
+                self._copy_stream.wait_event(early_start)
                 self._enqueue_copy(layer, ("index",))
-                self._early_done_events[layer].record(self._copy_stream)
+                early_done.record(self._copy_stream)
+                self._last_early_start_events[producer.cuda_stream] = early_start
+                self._last_copy_event = early_done
                 self._early_status[layer] = "copied"
+            except Exception as exc:
+                self._poison(exc)
+                raise
 
     def publish(self, layer):
         """Queue remaining native per-layer row backups on the copy stream."""
         with self._lock:
             self._ensure_usable()
-            with self._guard():
+            try:
                 self._refuse_capture()
                 if self._state != "active":
                     raise RuntimeError("publish() requires active step")
@@ -434,29 +476,30 @@ class AsyncKVHostPool:
                     raise RuntimeError(f"stale layer {layer}")
                 if self._status[layer] != "pending":
                     raise RuntimeError(f"duplicate publish for layer {layer}")
-                if layer in self._early_layers:
-                    if self._early_status[layer] != "copied":
-                        raise RuntimeError(
-                            f"missing early compressed-K publish for layer {layer}"
-                        )
-                    components = [
-                        comp for comp in self._actions[layer] if comp != "index"
-                    ]
-                else:
-                    components = list(self._actions[layer])
+                if layer in self._early_layers and self._early_status[layer] != "copied":
+                    raise RuntimeError(
+                        f"missing early compressed-K publish for layer {layer}"
+                    )
+                components = self._publish_components[layer]
                 producer = self._producer_stream()
-                self._start_events[layer].record(producer)
-                self._copy_stream.wait_event(self._start_events[layer])
+                start_event = self._start_events[layer]
+                copy_event = self._copy_events[layer]
+                start_event.record(producer)
+                self._copy_stream.wait_event(start_event)
                 self._enqueue_copy(layer, components)
-                self._copy_events[layer].record(self._copy_stream)
+                copy_event.record(self._copy_stream)
+                self._last_copy_event = copy_event
                 self._producer_streams[layer] = producer.cuda_stream
                 self._status[layer] = "published"
+            except Exception as exc:
+                self._poison(exc)
+                raise
 
     def mark_layer_end(self, layer):
         """Record layer end on producer stream with no wait or sync."""
         with self._lock:
             self._ensure_usable()
-            with self._guard():
+            try:
                 self._refuse_capture()
                 if self._state != "active":
                     raise RuntimeError("mark_layer_end() needs active step")
@@ -468,13 +511,19 @@ class AsyncKVHostPool:
                 if status == "ended":
                     raise RuntimeError(f"duplicate mark_layer_end for layer {layer}")
                 producer = self._producer_stream()
-                if producer.cuda_stream != self._producer_streams[layer]:
+                stream_id = producer.cuda_stream
+                if stream_id != self._producer_streams[layer]:
                     raise RuntimeError(
                         f"mark_layer_end for layer {layer} must use the "
                         "publish producer stream"
                     )
-                self._end_events[layer].record(producer)
+                end_event = self._end_events[layer]
+                end_event.record(producer)
+                self._last_end_events[stream_id] = end_event
                 self._status[layer] = "ended"
+            except Exception as exc:
+                self._poison(exc)
+                raise
 
     def layer_ready(self, layer):
         """Whether ``layer``'s queued native copy has completed (non-blocking)."""
@@ -509,7 +558,7 @@ class AsyncKVHostPool:
         """Validate all layers, synchronize end/copy events, return slack ms."""
         with self._lock:
             self._ensure_usable()
-            with self._guard():
+            try:
                 self._refuse_capture()
                 if self._state != "active":
                     raise RuntimeError("finish() requires active step")
@@ -518,19 +567,24 @@ class AsyncKVHostPool:
                 ]
                 if missing:
                     raise RuntimeError(f"cannot finish: incomplete layers {missing}")
+                # Synchronize only the tail event per stream; CUDA stream order
+                # guarantees all earlier events on the same stream are complete.
+                for end_event in self._last_end_events.values():
+                    end_event.synchronize()
+                for stream_id, early_start in self._last_early_start_events.items():
+                    if stream_id not in self._last_end_events:
+                        early_start.synchronize()
+                if self._last_copy_event is not None:
+                    self._last_copy_event.synchronize()
                 slack = {}
                 compressed = {}
                 for layer in self._layers:
                     end_event = self._end_events[layer]
                     copy_event = self._copy_events[layer]
-                    end_event.synchronize()
-                    copy_event.synchronize()
                     slack[layer] = copy_event.elapsed_time(end_event)
                     if layer in self._early_layers:
                         early_start = self._early_start_events[layer]
                         early_done = self._early_done_events[layer]
-                        early_start.synchronize()
-                        early_done.synchronize()
                         compressed[layer] = {
                             "start_to_publish_ms": early_start.elapsed_time(
                                 self._start_events[layer]
@@ -543,6 +597,9 @@ class AsyncKVHostPool:
                 self._compressed_timing = compressed
                 self._state = "finished"
                 return slack
+            except Exception as exc:
+                self._poison(exc)
+                raise
 
     @property
     def compressed_timing_ms(self):
@@ -615,9 +672,13 @@ class AsyncKVHostPool:
             self._sources.clear()
             self._indices.clear()
             self._prebound_fused_kv.clear()
+            self._publish_components.clear()
             self._actions.clear()
             self._status.clear()
             self._producer_streams.clear()
+            self._last_copy_event = None
+            self._last_end_events.clear()
+            self._last_early_start_events.clear()
             self._early_status.clear()
             self._compressed_timing.clear()
             self._state = "closed"

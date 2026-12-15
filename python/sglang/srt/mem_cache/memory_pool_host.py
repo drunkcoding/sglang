@@ -780,23 +780,45 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
         bound_device_layer = self.device_buffers[layer_id]
         # The native kernel addresses rows by data_ptr(), which already includes
         # any nonzero storage_offset of a contiguous per-layer slice.  Only the
-        # 8-byte word alignment and the row layout need checking here.
-        if (
-            not torch.is_tensor(host_layer)
-            or host_layer.dtype != self.dtype
-            or host_layer.dim() != 2
-            or host_layer.shape[0] != self.num_host_pages
-            or host_layer.shape[1] != self.item_bytes
-            or not host_layer.is_contiguous()
-            or host_layer.device.type != "cpu"
-            or not host_layer.is_pinned()
-            or host_layer.data_ptr() % 8 != 0
-        ):
-            raise ValueError(
-                f"{self.pool_name} backup_rows_per_layer host layer {layer_id} "
-                "must be contiguous pinned CPU row storage of item_bytes rows "
-                "with an 8-byte aligned data pointer"
+        # 8-byte word alignment and the row layout need checking here.  Cache
+        # the pinned-memory check per unchanged host_layer object/ptr/shape so
+        # decode steps do not repeat cudaPointerGetAttributes on every layer.
+        validated_hosts = getattr(self, "_validated_host_layers", None)
+        host_sig = (
+            (
+                id(host_layer),
+                host_layer.data_ptr(),
+                host_layer.shape,
+                host_layer.stride(),
+                host_layer.dtype,
+                self.dtype,
+                self.num_host_pages,
+                self.item_bytes,
             )
+            if torch.is_tensor(host_layer) and host_layer.dim() == 2
+            else None
+        )
+        if validated_hosts is None or host_sig is None or validated_hosts.get(layer_id) != host_sig:
+            if (
+                not torch.is_tensor(host_layer)
+                or host_layer.dtype != self.dtype
+                or host_layer.dim() != 2
+                or host_layer.shape[0] != self.num_host_pages
+                or host_layer.shape[1] != self.item_bytes
+                or not host_layer.is_contiguous()
+                or host_layer.device.type != "cpu"
+                or not host_layer.is_pinned()
+                or host_layer.data_ptr() % 8 != 0
+            ):
+                raise ValueError(
+                    f"{self.pool_name} backup_rows_per_layer host layer {layer_id} "
+                    "must be contiguous pinned CPU row storage of item_bytes rows "
+                    "with an 8-byte aligned data pointer"
+                )
+            if validated_hosts is None:
+                validated_hosts = {}
+                self._validated_host_layers = validated_hosts
+            validated_hosts[layer_id] = host_sig
         if source is None:
             device_layer = bound_device_layer
             device_row_bytes = (

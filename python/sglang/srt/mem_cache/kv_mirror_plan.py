@@ -76,12 +76,6 @@ def qwen4_plan(pool, slots: torch.Tensor, positions: torch.Tensor) -> dict:
         raise ValueError(
             f"positions are on {positions.device} but slots are on {slots.device}"
         )
-    if positions.is_cuda:
-        torch._assert_async(
-            (positions >= 0).all(), "positions must be zero-based non-negative"
-        )
-    elif bool((positions < 0).any().item()):
-        raise ValueError("positions must be zero-based non-negative")
     mapping = getattr(pool, "full_attention_layer_id_mapping", None)
     if not mapping:
         raise ValueError("empty qwen4 plan: no full attention layers")
@@ -96,13 +90,33 @@ def qwen4_plan(pool, slots: torch.Tensor, positions: torch.Tensor) -> dict:
         raise ValueError(
             "unsupported full KV layout: expected full_kv_pool k_buffer and v_buffer"
         )
-    compressed = slots // ratio
-    keep = ((positions + 1) % ratio == 0) & (compressed > 0)
-    # Compacted once here (setup, outside timed layers); shared as an alias by
-    # every layer. Boolean indexing may synchronize the device.
-    index_slots = compressed[keep]
-    if index_slots.numel() == 0:
-        index_slots = None
+    if slots.numel() == 1:
+        pos_val = int(positions.item())
+        if pos_val < 0:
+            raise ValueError("positions must be zero-based non-negative")
+        if (pos_val + 1) % ratio == 0:
+            comp_val = int(slots.item()) // ratio
+            index_slots = (
+                torch.tensor([comp_val], dtype=torch.long, device=slots.device)
+                if comp_val > 0
+                else None
+            )
+        else:
+            index_slots = None
+    else:
+        if positions.is_cuda:
+            torch._assert_async(
+                (positions >= 0).all(), "positions must be zero-based non-negative"
+            )
+        elif bool((positions < 0).any().item()):
+            raise ValueError("positions must be zero-based non-negative")
+        compressed = slots // ratio
+        keep = ((positions + 1) % ratio == 0) & (compressed > 0)
+        # Compacted once here (setup, outside timed layers); shared as an alias by
+        # every layer. Boolean indexing may synchronize the device.
+        index_slots = compressed[keep]
+        if index_slots.numel() == 0:
+            index_slots = None
     plan = {}
     for layer_id, i in mapping.items():
         layer = int(layer_id)

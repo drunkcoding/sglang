@@ -159,6 +159,15 @@ def _layout_signature(source: torch.Tensor, row_bytes: int):
     )
 
 
+def _layout_matches(source: torch.Tensor, layout) -> bool:
+    return (
+        source.dtype == layout[0]
+        and source.shape == layout[1]
+        and source.stride() == layout[2]
+        and source.device == layout[3]
+    )
+
+
 class NativeLayerBinding:
     """Explicit binding of one plan (layer, component) to a native host layer."""
 
@@ -357,18 +366,29 @@ class LayerwiseHostOwner:
                 key = id(idx)
                 selection = by_identity.get(key)
                 if selection is None:
-                    cpu = idx.detach().to(device="cpu", dtype=torch.int64)
-                    rows = tuple(int(value) for value in cpu.tolist())
-                    if not rows:
-                        raise ValueError(
-                            f"layer {layer} component {comp}: empty row selection"
+                    if idx.numel() == 1:
+                        rows = (int(idx.item()),)
+                        unique_rows = rows
+                        # Owned int64 snapshot via D2D clone; avoids H2D copy
+                        # on single-row decode steps without aliasing caller.
+                        device_rows = (
+                            idx.detach().clone()
+                            if idx.dtype == torch.int64
+                            else idx.detach().to(dtype=torch.int64).clone()
                         )
-                    unique_rows = tuple(dict.fromkeys(rows))
-                    # Owned int64 snapshot from the validated CPU tuple; never an
-                    # alias of the caller's (possibly mutated) index tensor.
-                    device_rows = torch.tensor(
-                        unique_rows, dtype=torch.int64, device=idx.device
-                    )
+                    else:
+                        cpu = idx.detach().to(device="cpu", dtype=torch.int64)
+                        rows = tuple(int(value) for value in cpu.tolist())
+                        if not rows:
+                            raise ValueError(
+                                f"layer {layer} component {comp}: empty row selection"
+                            )
+                        unique_rows = tuple(dict.fromkeys(rows))
+                        # Owned int64 snapshot from the validated CPU tuple; never an
+                        # alias of the caller's (possibly mutated) index tensor.
+                        device_rows = torch.tensor(
+                            unique_rows, dtype=torch.int64, device=idx.device
+                        )
                     selection = _Selection(rows, unique_rows, device_rows)
                     by_identity[key] = selection
                 selections[(layer, comp)] = selection
@@ -600,11 +620,12 @@ class LayerwiseHostOwner:
                 # storage and the complete source layout are unchanged.
                 prior = self._active.get((layer, comp))
                 cached_view = prior.get("row_view") if prior else None
-                if (
+                prior_reusable = (
                     cached_view is not None
                     and src.data_ptr() == cached_view.data_ptr()
-                    and _layout_signature(src, prior["row_bytes"]) == prior["layout"]
-                ):
+                    and _layout_matches(src, prior["layout"])
+                )
+                if prior_reusable:
                     row_view = cached_view
                     row_bytes = prior["row_bytes"]
                     layout_sig = prior["layout"]
@@ -623,6 +644,7 @@ class LayerwiseHostOwner:
                     "row_bytes": row_bytes,
                     "layout": layout_sig,
                     "where": where,
+                    "prior": prior if prior_reusable else None,
                 }
                 entries.append(item)
 
@@ -643,6 +665,17 @@ class LayerwiseHostOwner:
         else:
             base_rows = self._base_rows(plan, self._max_rows)
             for item in entries:
+                prior = item["prior"]
+                if prior is not None:
+                    pool = prior["pool"]
+                    host_layer = prior["host_layer"]
+                    if (
+                        host_layer < len(pool.device_buffers)
+                        and pool.device_buffers[host_layer].shape
+                        == (item["src"].shape[0], item["row_bytes"])
+                    ):
+                        active[(item["layer"], item["comp"])] = (pool, host_layer)
+                        continue
                 key = (item["comp"], item["layout"])
                 entries_by_key.setdefault(key, []).append(item)
             for key, group_entries in entries_by_key.items():

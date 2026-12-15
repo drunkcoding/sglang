@@ -37,6 +37,25 @@ from sglang.srt.layers.utils.multi_platform import MultiPlatformOp
 from sglang.srt.utils import is_npu
 
 _is_npu = is_npu()
+_CUDA_GRAPH_STATE_CHECKERS = None
+
+
+def _get_cuda_graph_state_checkers():
+    global _CUDA_GRAPH_STATE_CHECKERS
+    if _CUDA_GRAPH_STATE_CHECKERS is None:
+        from sglang.srt.model_executor.runner_backend_utils.breakable_cuda_graph import (
+            is_in_breakable_cuda_graph,
+        )
+        from sglang.srt.model_executor.runner_backend_utils.tc_piecewise_cuda_graph.context_manager import (
+            is_in_tc_piecewise_cuda_graph,
+        )
+
+        _CUDA_GRAPH_STATE_CHECKERS = (
+            is_in_breakable_cuda_graph,
+            is_in_tc_piecewise_cuda_graph,
+        )
+    return _CUDA_GRAPH_STATE_CHECKERS
+
 
 # Cap on the fp32 [query_rows, compressed_keys] prefill logits workspace;
 # top-k is per row, so tiling rows does not change the selection.
@@ -679,6 +698,9 @@ class QSAIndexer(MultiPlatformOp):
         mirror = getattr(forward_batch, "kv_host_mirror", None)
         if mirror is None or cp_global_rope_positions is not None:
             return
+        has_early = getattr(mirror, "has_early_layer", None)
+        if has_early is not None and not has_early(self.layer_id):
+            return
         if (
             forward_mode.is_idle()
             or getattr(forward_mode, "is_target_verify", lambda: False)()
@@ -690,14 +712,8 @@ class QSAIndexer(MultiPlatformOp):
             capture = getattr(torch.cuda, "is_current_stream_capturing", None)
             if capture is not None and capture():
                 return
-        from sglang.srt.model_executor.runner_backend_utils.breakable_cuda_graph import (
-            is_in_breakable_cuda_graph,
-        )
-        from sglang.srt.model_executor.runner_backend_utils.tc_piecewise_cuda_graph.context_manager import (
-            is_in_tc_piecewise_cuda_graph,
-        )
-
-        if is_in_breakable_cuda_graph() or is_in_tc_piecewise_cuda_graph():
+        is_breakable, is_piecewise = _get_cuda_graph_state_checkers()
+        if is_breakable() or is_piecewise():
             return
         mirror.publish_compressed_k(self.layer_id)
 

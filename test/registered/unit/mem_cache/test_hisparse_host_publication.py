@@ -188,8 +188,9 @@ class TestV4PagedHostBackupGuards(CustomTestCase):
     def test_rejects_layer_out_of_bounds(self):
         pool, _, _ = _make_pool(layer_num=2)
         for layer_id in (-1, 2, True):
-            with self.subTest(layer_id=layer_id), self.assertRaisesRegex(
-                ValueError, "out of bounds"
+            with (
+                self.subTest(layer_id=layer_id),
+                self.assertRaisesRegex(ValueError, "out of bounds"),
             ):
                 pool.backup_rows_per_layer(None, None, layer_id)
 
@@ -585,3 +586,7 @@ class TestLayerwiseHostOwnerCuda(CustomTestCase):
         pool.finish()
         with pool.read(0) as outputs:
             torch.testing.assert_close(outputs["kv"], expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

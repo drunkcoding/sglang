@@ -201,9 +201,7 @@ _EARLY_TIMING_KEYS = ("start_to_publish_ms", "done_to_layer_end_ms", "copy_ms")
 def _plan_early_layers(plan) -> list[int]:
     """Layers planned for the two-stage Qwen4 early compressed-index copy."""
     return sorted(
-        layer
-        for layer, comps in plan.items()
-        if {"k", "v", "index"} <= set(comps)
+        layer for layer, comps in plan.items() if {"k", "v", "index"} <= set(comps)
     )
 
 
@@ -332,9 +330,7 @@ def _parallel_info(parallel):
             f"independent DP replicas are unsupported (dp_size={dp_size})"
         )
     if attn_dp_size not in _ADP_SIZES:
-        raise _unsupported(
-            f"attn_dp_size={attn_dp_size} not in {list(_ADP_SIZES)}"
-        )
+        raise _unsupported(f"attn_dp_size={attn_dp_size} not in {list(_ADP_SIZES)}")
     if attn_tp_size != tp_size // attn_dp_size:
         raise _unsupported(
             f"attn_tp_size={attn_tp_size} != tp_size // attn_dp_size="
@@ -343,9 +339,7 @@ def _parallel_info(parallel):
     if ep_size > tp_size or tp_size % ep_size:
         raise _unsupported(f"ep_size={ep_size} invalid for tp_size={tp_size}")
     if tp_size % moe_ep_size:
-        raise _unsupported(
-            f"moe_ep_size={moe_ep_size} invalid for tp_size={tp_size}"
-        )
+        raise _unsupported(f"moe_ep_size={moe_ep_size} invalid for tp_size={tp_size}")
 
     tp_rank = _parallel_int(parallel, "tp_rank")
     if not 0 <= tp_rank < tp_size:

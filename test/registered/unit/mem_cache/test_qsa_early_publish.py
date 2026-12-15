@@ -20,7 +20,8 @@ from sglang.srt.mem_cache.async_kv_mirror import AsyncKVHostPool
 from sglang.srt.model_executor.cuda_graph_buffer_registry import (
     CudaGraphBufferRegistry,
 )
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_mode import ForwardMode
 from sglang.test.ci.ci_register import register_cpu_ci, register_cuda_ci
 from sglang.test.test_utils import CustomTestCase
 
@@ -92,9 +93,7 @@ class TestEarlyPublishContractCpu(CustomTestCase):
             "get_prefill_mqa_inputs",
         }
         mqa_calls = [
-            node.lineno
-            for node in ast.walk(forward)
-            if _call_name(node) in mqa_names
+            node.lineno for node in ast.walk(forward) if _call_name(node) in mqa_names
         ]
         self.assertTrue(mqa_calls)
         self.assertLess(publish_line, min(mqa_calls))
@@ -145,9 +144,7 @@ class TestEarlyPublishContractCpu(CustomTestCase):
                 self.assertFalse(probe._early_hidden(invalid, layers))
         # No-group / DeepSeek plans have no early layers and empty records.
         self.assertEqual(
-            probe._plan_early_layers(
-                {0: {"k": ("s", "i"), "v": ("s", "i")}}
-            ),
+            probe._plan_early_layers({0: {"k": ("s", "i"), "v": ("s", "i")}}),
             [],
         )
         self.assertEqual(
@@ -290,9 +287,7 @@ class TestEarlyPublishCuda(CustomTestCase):
 
     def test_missing_and_duplicate_early_reject_on_distinct_instances(self):
         missing_pool = self._pool(_early_plan())
-        with self.assertRaisesRegex(
-            RuntimeError, "missing early compressed-K publish"
-        ):
+        with self.assertRaisesRegex(RuntimeError, "missing early compressed-K publish"):
             missing_pool.publish(0)
 
         duplicate_pool = self._pool(_early_plan())

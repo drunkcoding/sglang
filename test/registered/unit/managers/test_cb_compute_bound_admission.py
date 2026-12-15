@@ -47,12 +47,18 @@ class TestCbComputeBoundAdmissionPure(CustomTestCase):
         self.assertEqual(cap_decode_reserve_tokens(4096, 0), 4096)
 
     def test_due_for_horizon_check_every_512(self):
-        self.assertTrue(due_for_horizon_check(tokens_since_check=512, period_tokens=512))
-        self.assertTrue(due_for_horizon_check(tokens_since_check=600, period_tokens=512))
+        self.assertTrue(
+            due_for_horizon_check(tokens_since_check=512, period_tokens=512)
+        )
+        self.assertTrue(
+            due_for_horizon_check(tokens_since_check=600, period_tokens=512)
+        )
         self.assertFalse(
             due_for_horizon_check(tokens_since_check=511, period_tokens=512)
         )
-        self.assertFalse(due_for_horizon_check(tokens_since_check=1000, period_tokens=0))
+        self.assertFalse(
+            due_for_horizon_check(tokens_since_check=1000, period_tokens=0)
+        )
 
     def test_should_open_prefill_feature_off(self):
         self.assertTrue(
@@ -174,7 +180,10 @@ class TestCbComputeBoundAdmissionPrefillAdder(CustomTestCase):
             raise unittest.SkipTest(f"SRT import unavailable: {exc}") from exc
 
     def setUp(self):
-        from sglang.srt.server_args import ServerArgs, set_global_server_args_for_scheduler
+        from sglang.srt.server_args import (
+            ServerArgs,
+            set_global_server_args_for_scheduler,
+        )
 
         set_global_server_args_for_scheduler(ServerArgs(model_path="dummy"))
 
@@ -220,9 +229,7 @@ class TestCbComputeBoundAdmissionPrefillAdder(CustomTestCase):
         reqs = []
         for _ in range(n):
             req = MagicMock()
-            req.sampling_params = SimpleNamespace(
-                max_new_tokens=4096, ignore_eos=False
-            )
+            req.sampling_params = SimpleNamespace(max_new_tokens=4096, ignore_eos=False)
             req.output_ids = []
             req.beam_group = None
             reqs.append(req)
@@ -289,3 +296,7 @@ class TestCbComputeBoundAdmissionPrefillAdder(CustomTestCase):
         req = self._req(fill_len=32)
         result = adder.add_one_req(req, False, None)
         self.assertIsNot(result, AddReqResult.OTHER)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -450,9 +450,7 @@ def _group_completions(value, groups):
                 f"completion_tokens count {len(value)} != groups {groups}"
             )
         return {
-            group: _positive_int(
-                value[group], f"completion_tokens for group {group}"
-            )
+            group: _positive_int(value[group], f"completion_tokens for group {group}")
             for group in range(groups)
         }
     count = _positive_int(value, "completion_tokens")
@@ -742,8 +740,9 @@ def main(argv=None):
     body = _load_body(args.request_file)
     expected_layers = _load_expected_layers(args.model, args.model_dir)
 
-    import sglang as sgl
     from transformers import AutoTokenizer
+
+    import sglang as sgl
 
     tok = AutoTokenizer.from_pretrained(args.tokenizer_dir, trust_remote_code=False)
     input_ids = _encode_request(args.model, tok, body)
@@ -757,8 +756,7 @@ def main(argv=None):
         requests = _probe_requests(input_ids, sampling_params, layout.groups)
         results = _run_requests(engine, requests)
         completions = [
-            _completion_tokens(result, group)
-            for group, result in enumerate(results)
+            _completion_tokens(result, group) for group, result in enumerate(results)
         ]
         for group, completion in enumerate(completions):
             print(

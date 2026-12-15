@@ -270,3 +270,14 @@ output directory. Both runs record CUDA `forward_ms` around the model runner
 call. This includes launch gaps and excludes plan construction, verification,
 and logging. A control run has no mirror and cannot establish an overlap pass.
 Compare matched phases and token counts separately from the layer deadlines.
+
+## Output divergence diagnostics
+
+After the performance-only measurement, run `--paired --greedy` on the same
+request to compare both repeats and both mirror settings using greedy sampling.
+A separate `--paired --greedy --canonical-qsa` intervention sorts the logical
+indices selected by each QSA indexer on both arms. It preserves multiplicities
+and places padding last. It cannot fix a difference in which keys were selected.
+The hook checks layer coverage and is removed after each forward. Use
+`KV_OUTPUT_IDS` for this diagnostic. Its instrumented timings cannot qualify
+the ordinary performance path, and a matching output does not imply equal logits.

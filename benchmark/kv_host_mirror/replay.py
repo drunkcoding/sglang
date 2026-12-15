@@ -139,6 +139,11 @@ def _parse_args(argv=None):
         action="store_true",
         help="Check paired output IDs under greedy sampling",
     )
+    parser.add_argument(
+        "--canonical-qsa",
+        action="store_true",
+        help="Greedy diagnostic only: sort selected QSA indices on both arms",
+    )
     parser.add_argument("--model-dir", required=True)
     parser.add_argument("--tokenizer-dir", required=True)
     parser.add_argument("--request-file", required=True)
@@ -155,6 +160,10 @@ def _parse_args(argv=None):
         help="Attention-DP groups over the selected TP cell (1, 2, 4 or 8).",
     )
     args = parser.parse_args(argv)
+    if args.canonical_qsa and (
+        not args.greedy or args.layerwise or args.profile_decode
+    ):
+        parser.error("--canonical-qsa requires eventual --paired --greedy")
     if args.greedy and (not args.paired or args.performance_only):
         parser.error("--greedy requires paired output comparison")
     if args.performance_only and (
@@ -1060,6 +1069,7 @@ def main(argv=None):
     os.environ["KV_PROBE_PROFILE"] = "1" if args.profile_decode else "0"
     eventual = args.paired and not (args.layerwise or args.profile_decode)
     os.environ["KV_PROBE_EVENTUAL"] = "1" if eventual else "0"
+    os.environ["KV_PROBE_CANONICAL_QSA"] = "1" if args.canonical_qsa else "0"
     body = _load_body(args.request_file)
     expected_layers = _load_expected_layers(args.model, args.model_dir)
 

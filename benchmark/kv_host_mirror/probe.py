@@ -854,6 +854,41 @@ def _verify_eventual(mirror, pool, probe_dir, rank, rid):
     )
 
 
+def _canonical_indices(indices):
+    """Order selected logical indices without changing membership or padding."""
+    if indices.dtype not in (torch.int32, torch.int64) or indices.ndim != 2:
+        raise _unsupported("expected a matrix of QSA indices")
+    # All valid indices are non-negative. Sorting their unsigned bit patterns
+    # puts the -1 padding last, including rows with fewer than k valid entries.
+    sign = torch.iinfo(indices.dtype).min
+    return (indices ^ sign).sort(dim=-1).values ^ sign
+
+
+def _canonical_forward(fn, runner, *args, **kwargs):
+    """Diagnostic intervention scoped to one eager forward on both arms."""
+    from sglang.srt.layers.attention.qsa.qsa_indexer import QSAIndexer
+
+    expected = set(runner.token_to_kv_pool.full_attention_layer_id_mapping)
+    seen = set()
+
+    def canonicalize(module, inputs, output):
+        seen.add(module.layer_id)
+        return _canonical_indices(output)
+
+    handles = []
+    try:
+        for module in runner.model.modules():
+            if isinstance(module, QSAIndexer):
+                handles.append(module.register_forward_hook(canonicalize))
+        result = fn(*args, **kwargs)
+        if not expected or seen != expected:
+            raise RuntimeError("incomplete canonical QSA hook coverage")
+        return result
+    finally:
+        for handle in handles:
+            handle.remove()
+
+
 def observe_forward(fn):
     """Benchmark-only decorator for an isolated ``ModelRunner.forward``."""
 
@@ -921,10 +956,13 @@ def observe_forward(fn):
 
             # Include planning and completion in wall time. Readback checks and
             # JSON serialization are diagnostic work outside both intervals.
+            run_forward = fn
+            if os.environ.get("KV_PROBE_CANONICAL_QSA") == "1":
+                run_forward = functools.partial(_canonical_forward, fn, runner)
             wall_start = time.perf_counter()
             if control:
                 start.record()
-                output = fn(*args, **kwargs)
+                output = run_forward(*args, **kwargs)
                 end.record()
                 end.synchronize()
                 wall_ms = (time.perf_counter() - wall_start) * 1000
@@ -971,7 +1009,7 @@ def observe_forward(fn):
                 )
                 before = mirror.submitted_version
                 start.record()
-                output = fn(*args, **kwargs)
+                output = run_forward(*args, **kwargs)
                 end.record()
                 # Measurement fence on the compute stream only, as in the control.
                 # Never wait for the mirror, including on compression boundaries.
@@ -1021,7 +1059,7 @@ def observe_forward(fn):
             try:
                 batch.kv_host_mirror = mirror
                 start.record()
-                output = fn(*args, **kwargs)
+                output = run_forward(*args, **kwargs)
                 end.record()
                 if getattr(output, "can_run_graph", False):
                     raise _unsupported("CUDA graph execution")

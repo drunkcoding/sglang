@@ -1210,3 +1210,19 @@ def test_greedy_requires_paired_id_comparison():
     for flags in (["--greedy"], ["--paired", "--greedy", "--performance-only"]):
         with pytest.raises(SystemExit):
             replay._parse_args(_CLI + flags)
+
+
+def test_canonical_qsa_preserves_padding_multiplicity_and_input():
+    import torch
+
+    with pytest.raises(SystemExit):
+        replay._parse_args(_CLI + ["--paired", "--canonical-qsa"])
+    for dtype in (torch.int32, torch.int64):
+        ids = torch.tensor([[4, 2, 4, -1], [2, -1, 1, 0], [-1] * 4], dtype=dtype)
+        orig = ids.clone()
+        assert probe._canonical_indices(ids).tolist() == [
+            [2, 4, 4, -1],
+            [0, 1, 2, -1],
+            [-1] * 4,
+        ]
+        assert torch.equal(orig, ids)

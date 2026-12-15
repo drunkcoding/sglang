@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Optional
 
 import torch
@@ -25,6 +26,14 @@ def average_pool_qsa_keys(key_groups: torch.Tensor) -> torch.Tensor:
     return key_groups.float().mean(dim=1).to(key_groups.dtype)
 
 
+@lru_cache(maxsize=None)
+def _needs_stable_topk(device: torch.device) -> bool:
+    # FlashInfer's deterministic FilteredTopK requests 128 KiB of dynamic
+    # shared memory per block. CUB cannot serve deterministic ragged top-k.
+    props = torch.cuda.get_device_properties(device)
+    return props.shared_memory_per_block_optin < 128 * 1024
+
+
 def _stable_ragged_topk(logits, starts, lengths, topk):
     """Device-only fallback for finite scores with smaller-index tie breaking."""
     rows, cols = logits.shape
@@ -44,10 +53,15 @@ def _stable_ragged_topk(logits, starts, lengths, topk):
         length = lengths[span, None]
         valid = (columns >= start) & (columns < start + length)
         scores = logits[span].masked_fill(~valid, -torch.inf)
-        order = torch.argsort(scores, dim=1, descending=True, stable=True)
+        # Stable descending order prefers the smaller absolute column on ties.
+        values, order = torch.sort(scores, dim=-1, descending=True, stable=True)
         selected = order[:, :topk].to(torch.int32) - start
         # FlashInfer returns selected blocks in index order with padding last.
-        ordered = torch.where(ranks < length, selected, cols).sort(dim=1).values
+        ordered = (
+            torch.where(values[:, :topk] != -torch.inf, selected, cols)
+            .sort(dim=1)
+            .values
+        )
         output[span] = torch.where(ordered == cols, -1, ordered)
     return output
 
@@ -75,28 +89,21 @@ def qsa_fast_topk(
 
     if logits.is_cuda:
         if is_batch_invariant_mode_enabled() and not is_hip():
+            if _needs_stable_topk(logits.device):
+                return _stable_ragged_topk(logits, starts, lengths, topk)
+
             from flashinfer import TopKTieBreak, top_k_ragged_transform
 
-            try:
-                return top_k_ragged_transform(
-                    logits,
-                    torch.zeros_like(starts),
-                    lengths,
-                    topk,
-                    deterministic=True,
-                    tie_break=TopKTieBreak.SMALL,
-                    dsa_graph_safe=True,
-                    row_starts=starts,
-                )
-            except NotImplementedError as exc:
-                # Some devices lack the 128 KiB required by FilteredTopK and
-                # the installed FlashInfer may have no compatible CUB path.
-                if (
-                    "top_k_ragged_transform with dsa_graph_safe=True requires native FilteredTopK"
-                    not in str(exc)
-                ):
-                    raise
-                return _stable_ragged_topk(logits, starts, lengths, topk)
+            return top_k_ragged_transform(
+                logits,
+                torch.zeros_like(starts),
+                lengths,
+                topk,
+                deterministic=True,
+                tie_break=TopKTieBreak.SMALL,
+                dsa_graph_safe=True,
+                row_starts=starts,
+            )
         if topk == 512:
             # Prefer the JIT kernel: it ships with the sglang python package,
             # so top-k 512 works regardless of the installed sgl_kernel version.

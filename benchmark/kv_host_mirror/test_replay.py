@@ -221,6 +221,23 @@ def test_launch_flags():
     assert deepseek["cuda_graph_backend_decode"] == "disabled"
     assert deepseek["disable_overlap_schedule"] is True
     assert "ple_offload_backend" not in deepseek
+    assert "ep_size" not in qwen
+    assert deepseek["ep_size"] == 8
+
+    from sglang.srt.runtime_context import derive_parallel_widths
+
+    widths = derive_parallel_widths(
+        tp_size=deepseek["tp_size"],
+        attn_cp_size=1,
+        attn_dp_size=1,
+        moe_ep_size=deepseek["ep_size"],
+        moe_dp_size=1,
+        dcp_size=1,
+        dcp_enabled=False,
+    )
+    assert widths["attn_tp_size"] == 8
+    assert widths["moe_tp_size"] == 1
+    assert 2304 // widths["moe_tp_size"] % 128 == 0
 
 
 def test_deepseek_encoder_arguments(monkeypatch):

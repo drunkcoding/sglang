@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
 
@@ -85,6 +85,7 @@ if TYPE_CHECKING:
     from sglang.srt.layers.logits_processor import LogitsProcessorOutput
     from sglang.srt.managers.req_types import MultimodalInputs
     from sglang.srt.managers.schedule_batch import ScheduleBatch
+    from sglang.srt.mem_cache.async_kv_mirror import AsyncKVHostPool
     from sglang.srt.mem_cache.kv.alloc.iteration_ids import Cols, IterationIds
     from sglang.srt.model_executor.model_runner import ModelRunner
     from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
@@ -779,6 +780,15 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     # wrapper plans and view-context plans must keep this False — a
     # forward-path re-plan would clobber their metadata.
     forward_metadata_replan_equivalent: bool = False
+    # Optional host-side KV mirror pool object attached to this batch (set by
+    # the eager runner / QSA indexer). A runtime object reference, not a graph
+    # buffer slot: declared as a real field so ``dataclasses.replace`` (and
+    # CudaGraphBufferRegistry.extract_buffer) carry it over instead of dropping
+    # it as a dynamic attribute; excluded from repr/eq. Must stay the last field
+    # so positional construction order is unchanged.
+    kv_host_mirror: Optional["AsyncKVHostPool"] = field(
+        default=None, repr=False, compare=False
+    )
 
     def mark_forward_metadata_ready(self, replan_equivalent: bool = False):
         """Record that attention metadata was pre-planned for this batch.

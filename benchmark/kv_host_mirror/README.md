@@ -143,6 +143,11 @@ combined with it. Qwen adds explicit high reasoning effort
 (`reasoning_effort="high"`); DeepSeek encodes requests with
 `DeepSeekRecipe.from_hf_tokenizer("dsv41", tok).encode(..., thinking=False)`.
 Both use TP=8, eager mode (CUDA graphs and overlap scheduling disabled).
+DeepSeek additionally sets `ep_size=8` (expert parallel over the same 8 ranks,
+`moe_tp_size=1`) so its MoE partition `2304 // moe_tp_size` stays a multiple
+of 128, as `Mxfp4FlashinferCutlassMoEMethod` requires; Qwen leaves `ep_size`
+unset (EP1). Timings from different EP placements are not speed-comparable, so
+do not compare DeepSeek EP8 results against EP1 runs or against Qwen.
 
 The expected layer set is read independently from `config.json` in
 `--model-dir`: Qwen from `text_config.layer_types` (or
@@ -167,7 +172,9 @@ or measured. Missing or stale data fails instead of passing vacuously.
 `slack_ms` is only the event overlap margin between host-copy completion and
 layer end, not an end-to-end speedup measurement. `copy_ms` is a queue-inclusive
 copy-stream span, not an isolated kernel duration. Do not present event slack,
-`compressed_timing_ms` or `hidden` alone as a speedup claim. Plan compaction
+`compressed_timing_ms` or `hidden` alone as a speedup claim. DeepSeek runs at
+EP8 and Qwen at EP1, so event slack is only meaningful within one placement:
+never present a speed comparison between runs with different EP sizes. Plan compaction
 runs once during setup
 outside timed layers and may add a device synchronization there; that setup cost
 is not part of the layer timing. This adapter covers TP-only eager steps, does

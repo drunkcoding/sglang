@@ -185,6 +185,10 @@ def _config(args):
             ple_offload_embedding=True,
             ple_offload_backend="pinned",
         )
+    else:
+        # Keep attention TP8 but make moe_tp_size 1 so the DeepSeek MoE
+        # partition (2304 // 1) stays 128-aligned for MXFP4 CUTLASS.
+        config["ep_size"] = _RANKS
     return config
 
 

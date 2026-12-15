@@ -8,6 +8,7 @@ closed through cleanup.
 """
 
 import ast
+import dataclasses
 import importlib.util
 import math
 import unittest
@@ -16,6 +17,10 @@ from pathlib import Path
 import torch
 
 from sglang.srt.mem_cache.async_kv_mirror import AsyncKVHostPool
+from sglang.srt.model_executor.cuda_graph_buffer_registry import (
+    CudaGraphBufferRegistry,
+)
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.test.ci.ci_register import register_cpu_ci, register_cuda_ci
 from sglang.test.test_utils import CustomTestCase
 
@@ -163,6 +168,56 @@ class TestEarlyPublishContractCpu(CustomTestCase):
         self.assertTrue(probe._early_hidden({}, []))
         self.assertFalse(probe._early_hidden({0: good[0]}, []))
         self.assertEqual(probe._early_record({}, []), {})
+
+    def test_eager_runner_mirror_survives_replace_and_extract_buffer(self):
+        registry = CudaGraphBufferRegistry(
+            device=torch.device("cpu"), max_bs=1, max_num_tokens=1
+        )
+
+        def new_batch(mode):
+            ids = torch.ones(1, dtype=torch.long)
+            return ForwardBatch(
+                forward_mode=mode,
+                batch_size=1,
+                input_ids=ids,
+                req_pool_indices=ids,
+                seq_lens=ids,
+                out_cache_loc=ids,
+                seq_lens_sum=1,
+            )
+
+        for mode in (ForwardMode.EXTEND, ForwardMode.DECODE):
+            with self.subTest(mode=mode):
+                sentinel = object()
+                fb = new_batch(mode)
+                self.assertIsNone(fb.kv_host_mirror)
+                fb.kv_host_mirror = sentinel
+                self.assertIs(fb.kv_host_mirror, sentinel)
+                self.assertNotIn("kv_host_mirror", repr(fb))
+
+                # dataclasses.replace (the eager loader's path) keeps the ref.
+                replaced = dataclasses.replace(fb)
+                self.assertIs(replaced.kv_host_mirror, sentinel)
+
+                # CudaGraphBufferRegistry.extract_buffer keeps the ref too.
+                extracted = registry.extract_buffer(
+                    padded_bs=1,
+                    padded_num_tokens=1,
+                    forward_batch_template=fb,
+                )
+                self.assertIs(extracted.kv_host_mirror, sentinel)
+
+                # A pristine next batch starts without a mirror.
+                next_batch = new_batch(mode)
+                self.assertIsNone(next_batch.kv_host_mirror)
+                self.assertIsNone(dataclasses.replace(next_batch).kv_host_mirror)
+                self.assertIsNone(
+                    registry.extract_buffer(
+                        padded_bs=1,
+                        padded_num_tokens=1,
+                        forward_batch_template=next_batch,
+                    ).kv_host_mirror
+                )
 
 
 def _pair(offset, columns, rows, indices):

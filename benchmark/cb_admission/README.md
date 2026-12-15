@@ -23,6 +23,16 @@ Batch E2E runs from the first engine request submission to the last streamed out
 
 The CPU script replaces the development worktree's temporary runner. Tests in `test/registered/unit/managers/test_cb_compute_bound_admission.py` cover the constructor, resource cleanup and feasible-pack regressions. No checkout-specific source rewriting or remote credentials are needed.
 
+## Six-request sample
+
+For a bounded run on the Qwen4 file described below, use this command.
+
+```bash
+benchmark/cb_admission/corpus.sh benchmark/cb_admission/launch.sh "$PWD/sample-results" --sample
+```
+
+Only the six complete pilot prompts are tokenized and submitted. Off/Off, the B pilot and ABBA all use the same six rows, fixed greedy lengths (544 + 5 × 24), running cap 8 and context 8192. Each measured arm must match the reference tokens before a gain is reported. This sample deliberately overrepresents non-thinking requests and measures scheduling behavior, not corpus throughput.
+
 ## Full Qwen4 request corpus
 
 Use the same reserved environment and variables, pointing `CB_REQUESTS` to the original `qwen4-35b-a3b_medium.jsonl` from the 2026-12-10 dataset. Run the local CPU checks with `python3 benchmark/cb_admission/test_corpus.py`.

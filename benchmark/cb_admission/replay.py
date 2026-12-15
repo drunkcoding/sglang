@@ -182,7 +182,9 @@ def main():
         required=True,
     )
     parser.add_argument("--deterministic", action="store_true")
-    parser.add_argument("--corpus", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--corpus", action="store_true")
+    mode.add_argument("--sample", action="store_true")
     args = parser.parse_args()
     if args.stage == "check":
         model_check(args.model)
@@ -190,7 +192,7 @@ def main():
     configure_matmul(args.deterministic)
     import sglang as sgl
 
-    if args.corpus:
+    if args.corpus or args.sample:
         import corpus
         from transformers import AutoTokenizer
 
@@ -199,11 +201,17 @@ def main():
                 "Use the same deterministic configuration for all corpus stages"
             )
         rows = corpus.load(args.requests)
+        if args.sample:
+            rows = [rows[i] for i in corpus.PILOT.values()]
         prompts, effort = corpus.encode(
             rows, AutoTokenizer.from_pretrained(args.tokenizer, trust_remote_code=False)
         )
         print("CORPUS", len(rows), effort, flush=True)
-        data = {k: prompts[i] for k, i in corpus.PILOT.items()}
+        data = (
+            dict(zip(corpus.PILOT, prompts))
+            if args.sample
+            else {k: prompts[i] for k, i in corpus.PILOT.items()}
+        )
     else:
         data = inputs(args.tokenizer, args.requests)
     opts = {}

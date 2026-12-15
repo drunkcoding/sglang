@@ -1,0 +1,359 @@
+"""Opt-in eager benchmark adapter binding the per-layer KV host mirror.
+
+Benchmark only. Wrap an isolated deployment copy of ``ModelRunner.forward``
+with ``@observe_forward``; unset/empty ``KV_PROBE_DIR`` is a transparent
+baseline. Supported scope: plain unpadded eager TP on CUDA for Qwen4 QSA and
+DeepSeek-V4.1 pools, with no draft, speculative decoding, CUDA graphs, CP or DP.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import math
+import os
+import weakref
+
+import torch
+
+from sglang.srt.mem_cache.async_kv_mirror import AsyncKVHostPool, all_layers_hidden
+from sglang.srt.mem_cache.kv_mirror_plan import deepseek_v41_plan, qwen4_plan
+
+__all__ = ["observe_forward"]
+
+_MISSING = object()
+_RUNNERS = weakref.WeakKeyDictionary()
+
+
+class _RunnerState:
+    __slots__ = ("mirror", "verified_phases", "fallback_step")
+
+    def __init__(self):
+        self.mirror = None
+        self.verified_phases = set()
+        self.fallback_step = 0
+
+
+def _unsupported(message: str) -> RuntimeError:
+    return RuntimeError(f"kv_host_mirror probe unsupported: {message}")
+
+
+def _dist_rank() -> int:
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        return int(torch.distributed.get_rank())
+    return 0
+
+
+def _state_for(runner) -> _RunnerState:
+    state = _RUNNERS.get(runner)
+    if state is None:
+        state = _RunnerState()
+        _RUNNERS[runner] = state
+    return state
+
+
+def _phase(batch) -> str | None:
+    mode = getattr(batch, "forward_mode", None)
+    if mode is None:
+        raise _unsupported("missing forward_mode")
+    if mode.is_idle():
+        return None
+    if mode.is_decode():
+        return "decode"
+    if mode.is_extend():
+        return "extend"
+    raise _unsupported(f"forward mode {mode!r}")
+
+
+def _check_spec(runner, batch) -> None:
+    for source in (
+        getattr(runner, "spec_algorithm", None),
+        getattr(batch, "spec_algorithm", None),
+    ):
+        if source is not None and not (
+            hasattr(source, "is_none") and source.is_none()
+        ):
+            raise _unsupported("speculative decoding")
+    if getattr(batch, "spec_info", None) is not None:
+        raise _unsupported("speculative decoding")
+
+
+def _parallel_config():
+    try:
+        from sglang.srt.runtime_context import get_parallel
+    except ImportError as exc:
+        raise _unsupported("parallel context unavailable") from exc
+    return get_parallel()
+
+
+def _check_parallel(runner, batch) -> None:
+    if getattr(runner, "is_draft_worker", False):
+        raise _unsupported("draft worker")
+    _check_spec(runner, batch)
+
+    parallel = _parallel_config()
+    for name in (
+        "dp_size",
+        "attn_dp_size",
+        "attn_cp_size",
+        "attn_dcp_size",
+        "pp_size",
+    ):
+        try:
+            value = getattr(parallel, name)
+        except (AttributeError, ValueError, RuntimeError) as exc:
+            raise _unsupported(f"parallel {name} unavailable: {exc}") from exc
+        if isinstance(value, int) and not isinstance(value, bool) and value > 1:
+            raise _unsupported(f"{name}={value}")
+
+
+def _check_no_capture(runner) -> None:
+    if not torch.cuda.is_available():
+        raise _unsupported("CUDA is unavailable")
+    capture_check = getattr(torch.cuda, "is_current_stream_capturing", None)
+    if capture_check is not None and capture_check():
+        raise _unsupported("CUDA graph capture")
+    if getattr(runner, "in_cuda_graph_capture", False):
+        raise _unsupported("CUDA graph capture")
+
+
+def _extend_lens_tensor(extend_seq_lens, device) -> torch.Tensor:
+    if torch.is_tensor(extend_seq_lens):
+        return extend_seq_lens.to(device=device, dtype=torch.long).flatten()
+    try:
+        return torch.tensor(list(extend_seq_lens), dtype=torch.long, device=device)
+    except (TypeError, ValueError) as exc:
+        raise _unsupported("invalid extend_seq_lens") from exc
+
+
+def _check_plain_unpadded(batch, phase: str, slots: torch.Tensor) -> None:
+    positions = getattr(batch, "positions", None)
+    if not torch.is_tensor(positions) or positions.numel() != slots.numel():
+        raise _unsupported("padded batch or missing positions")
+    req_pool_indices = getattr(batch, "req_pool_indices", None)
+    if not torch.is_tensor(req_pool_indices):
+        raise _unsupported("missing req_pool_indices")
+    req_pool_indices = req_pool_indices.flatten()
+    if phase == "decode":
+        if req_pool_indices.numel() != slots.numel():
+            raise _unsupported("padded or multi-token decode batch")
+        return
+    extend_seq_lens = getattr(batch, "extend_seq_lens", None)
+    if extend_seq_lens is None:
+        raise _unsupported("extend batch missing extend_seq_lens")
+    repeats = _extend_lens_tensor(extend_seq_lens, req_pool_indices.device)
+    if repeats.numel() != req_pool_indices.numel():
+        raise _unsupported("extend_seq_lens/req_pool_indices mismatch")
+    if int(repeats.sum().item()) != slots.numel():
+        raise _unsupported("padded extend batch")
+
+
+def _page_size(value, name: str) -> int:
+    try:
+        page_size = int(value)
+    except (TypeError, ValueError) as exc:
+        raise _unsupported(f"invalid {name}") from exc
+    if page_size <= 0:
+        raise _unsupported(f"invalid {name}")
+    return page_size
+
+
+def _build_plan(runner, batch, phase: str, slots: torch.Tensor) -> dict:
+    pool = getattr(runner, "token_to_kv_pool", None)
+    if pool is None:
+        raise _unsupported("missing token_to_kv_pool")
+
+    if (
+        getattr(pool, "full_attention_layer_id_mapping", None) is not None
+        or getattr(pool, "qsa_compress_ratio", None) is not None
+    ):
+        try:
+            return qwen4_plan(pool, slots)
+        except ValueError as exc:
+            raise _unsupported(f"Qwen4 QSA plan: {exc}") from exc
+
+    if (
+        getattr(pool, "stage_layer_ids", None) is not None
+        or getattr(pool, "layer_mapping", None) is not None
+    ):
+        page_size = _page_size(getattr(pool, "page_size", None), "pool.page_size")
+        full_pages = torch.unique(slots // page_size)
+        window = getattr(pool, "request_window", None)
+        if window is not None:
+            state = getattr(window, "state", None)
+            swa_page_size = _page_size(
+                getattr(state, "page_size", None), "request_window.state.page_size"
+            )
+            req_pool_indices = batch.req_pool_indices.long().flatten()
+            req_pool_indices = req_pool_indices.to(slots.device)
+            if phase == "extend":
+                repeats = _extend_lens_tensor(batch.extend_seq_lens, slots.device)
+                if repeats.numel() != req_pool_indices.numel():
+                    raise _unsupported("extend_seq_lens/req_pool_indices mismatch")
+                req_ids = torch.repeat_interleave(
+                    req_pool_indices, repeats, output_size=slots.numel()
+                )
+            else:
+                req_ids = req_pool_indices
+            positions = batch.positions.long().flatten().to(slots.device)
+            if req_ids.numel() != slots.numel() or positions.numel() != slots.numel():
+                raise _unsupported("unpadded batch required for request window")
+            rows = window.row_loc(req_ids, positions)
+            if not torch.is_tensor(rows):
+                raise _unsupported("request_window.row_loc must return a tensor")
+            swa_pages = torch.unique(rows.long() // swa_page_size)
+        else:
+            swa_pool = getattr(pool, "swa_kv_pool", None)
+            if swa_pool is None:
+                raise _unsupported("missing SWA backing pool")
+            swa_page_size = _page_size(
+                getattr(swa_pool, "page_size", None), "swa_kv_pool.page_size"
+            )
+            translated = pool.translate_loc_from_full_to_swa(slots)
+            swa_pages = torch.unique(translated.long() // swa_page_size)
+        try:
+            return deepseek_v41_plan(pool, full_pages, swa_pages)
+        except ValueError as exc:
+            raise _unsupported(f"DeepSeek-V4.1 plan: {exc}") from exc
+
+    raise _unsupported(f"unrecognized KV pool {type(pool).__name__}")
+
+
+def _bits(tensor: torch.Tensor) -> torch.Tensor:
+    return tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8)
+
+
+def _verify_host_rows(mirror: AsyncKVHostPool, plan: dict) -> None:
+    for layer, components in plan.items():
+        with mirror.read(layer) as outputs:
+            if set(outputs) != set(components):
+                raise RuntimeError(
+                    f"kv_host_mirror verification failed: layer {layer} components"
+                )
+            for name, (source, indices) in components.items():
+                expected = torch.index_select(source, 0, indices)
+                actual_bits = _bits(outputs[name])
+                expected_bits = _bits(expected)
+                if actual_bits.numel() != expected_bits.numel() or not torch.equal(
+                    actual_bits, expected_bits
+                ):
+                    raise RuntimeError(
+                        "kv_host_mirror verification failed: "
+                        f"layer {layer} component {name} is not bitwise equal"
+                    )
+
+
+def _plan_bytes(plan: dict) -> int:
+    total = 0
+    for components in plan.values():
+        for source, indices in components.values():
+            row_elems = math.prod(int(dim) for dim in source.shape[1:])
+            total += int(indices.numel()) * row_elems * int(source.element_size())
+    return total
+
+
+def _log_jsonl(probe_dir: str, record: dict) -> None:
+    os.makedirs(probe_dir, exist_ok=True)
+    path = os.path.join(probe_dir, f"rank{record['rank']}.jsonl")
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+
+
+def observe_forward(fn):
+    """Benchmark-only decorator for an isolated ``ModelRunner.forward``."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        probe_dir = os.environ.get("KV_PROBE_DIR")
+        if not probe_dir:
+            return fn(*args, **kwargs)
+
+        runner = args[0] if args else kwargs.get("self")
+        batch = args[1] if len(args) > 1 else kwargs.get("forward_batch")
+        if runner is None or batch is None:
+            raise _unsupported("observe_forward expects (self, forward_batch)")
+
+        phase = _phase(batch)
+        if phase is None:
+            return fn(*args, **kwargs)
+
+        _check_parallel(runner, batch)
+        _check_no_capture(runner)
+
+        out_cache_loc = getattr(batch, "out_cache_loc", None)
+        if (
+            not torch.is_tensor(out_cache_loc)
+            or not out_cache_loc.is_cuda
+            or out_cache_loc.numel() == 0
+        ):
+            raise _unsupported("out_cache_loc must be non-empty CUDA tensor")
+        slots = out_cache_loc.long().flatten()
+        _check_plain_unpadded(batch, phase, slots)
+        plan = _build_plan(runner, batch, phase, slots)
+
+        state = _state_for(runner)
+        try:
+            if state.mirror is None:
+                state.mirror = AsyncKVHostPool(plan)
+            else:
+                state.mirror.begin_step(plan)
+        except BaseException:
+            _RUNNERS.pop(runner, None)
+            raise
+
+        mirror = state.mirror
+        forward_id = getattr(runner, "forward_pass_id", None)
+        if isinstance(forward_id, int) and not isinstance(forward_id, bool):
+            step = forward_id + 1
+        else:
+            state.fallback_step += 1
+            step = state.fallback_step
+
+        previous = getattr(batch, "kv_host_mirror", _MISSING)
+        completed = False
+        try:
+            batch.kv_host_mirror = mirror
+            output = fn(*args, **kwargs)
+            if getattr(output, "can_run_graph", False):
+                raise _unsupported("CUDA graph execution")
+            slack = mirror.finish()
+            completed = True
+        finally:
+            if previous is _MISSING:
+                try:
+                    delattr(batch, "kv_host_mirror")
+                except AttributeError:
+                    pass
+            else:
+                batch.kv_host_mirror = previous
+            if not completed:
+                _RUNNERS.pop(runner, None)
+
+        expected_layers = list(plan.keys())
+        if not expected_layers or set(slack) != set(expected_layers):
+            raise RuntimeError(
+                "kv_host_mirror missing slack coverage: "
+                f"expected {sorted(expected_layers)}, got {sorted(slack)}"
+            )
+
+        verified = False
+        if phase not in state.verified_phases:
+            _verify_host_rows(mirror, plan)
+            state.verified_phases.add(phase)
+            verified = True
+
+        hidden = all_layers_hidden(slack, expected_layers)
+        record = {
+            "rank": _dist_rank(),
+            "step": step,
+            "phase": phase,
+            "slack_ms": {str(layer): float(slack[layer]) for layer in expected_layers},
+            "hidden": bool(hidden),
+            "tokens": int(slots.numel()),
+            "bytes": _plan_bytes(plan),
+            "verified": bool(verified),
+        }
+        _log_jsonl(probe_dir, record)
+        return output
+
+    return wrapper

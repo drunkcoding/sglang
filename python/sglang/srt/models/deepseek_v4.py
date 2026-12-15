@@ -3767,10 +3767,13 @@ class DeepseekV4CudaDecoderLayer(DeepseekV4DecoderLayerBase):
             hidden_states, forward_batch, read_context=call
         )
         quantized = residual_batch.written_residual(forward_batch).quantized
+        mirror = getattr(forward_batch, "kv_host_mirror", None)
         with self.self_attn.maybe_use_decode_attn_tp(forward_batch):
             hidden_states = self._run_boundary_attention(
                 hidden_states, positions, forward_batch, quantized
             )
+            if mirror is not None:
+                mirror.publish(self.layer_id)
             hidden_states = self.attn_boundary.finish(hidden_states, forward_batch)
         hidden_states = self.ffn_boundary.prepare(
             hidden_states, forward_batch, read_context=call
@@ -3786,7 +3789,10 @@ class DeepseekV4CudaDecoderLayer(DeepseekV4DecoderLayerBase):
                 return_moe_output=transport.return_moe_output,
                 leave_output_sum=True,
             )
-            return output.finish(hidden_states)
+            hidden_states = output.finish(hidden_states)
+            if mirror is not None:
+                mirror.mark_layer_end(self.layer_id)
+            return hidden_states
 
     @functools.cached_property
     def _can_fuse_attn_mhc(self) -> bool:

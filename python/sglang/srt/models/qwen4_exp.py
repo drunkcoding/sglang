@@ -2237,7 +2237,11 @@ class Qwen4ExpAttentionDecoderLayer(
             hidden_states, forward_batch, kwargs.get("ple_batch")
         )
 
-        if not forward_batch.forward_mode.is_idle():
+        mirror = getattr(forward_batch, "kv_host_mirror", None)
+        is_idle = forward_batch.forward_mode.is_idle()
+        if is_idle:
+            mirror = None
+        if not is_idle:
             if get_forward().sp_active:
                 hidden_states = layernorm_sp.run_replicated_token_rows(
                     hidden_states,
@@ -2256,8 +2260,13 @@ class Qwen4ExpAttentionDecoderLayer(
                     forward_batch=forward_batch,
                 )
 
+        if mirror is not None:
+            mirror.publish(self.layer_id)
         hidden_states = self.attn_boundary.finish(hidden_states, forward_batch)
-        return self._run_ffn_stage(hidden_states, forward_batch)
+        hidden_states = self._run_ffn_stage(hidden_states, forward_batch)
+        if mirror is not None:
+            mirror.mark_layer_end(self.layer_id)
+        return hidden_states
 
 
 ALL_DECODER_LAYER_TYPES = {

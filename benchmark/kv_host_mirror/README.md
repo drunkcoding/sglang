@@ -35,30 +35,133 @@ returns the original `ModelRunner.forward` result.
 - Rejected: draft workers, speculative decoding, CUDA graph capture/batches, DP,
   CP, pipeline > 1, padded batches, and unsupported pool layouts.
 - Plans are built before the forward (outside layer timing). Qwen4 QSA uses
-  `batch.out_cache_loc.long().flatten()`. DeepSeek-V4.1 uses
+  `batch.out_cache_loc.long().flatten()` plus explicit zero-based logical
+  `batch.positions` (never MRoPE positions). Full-KV `k`/`v` mirror every slot;
+  `index` mirrors only group-ending tokens with `(position + 1) % ratio == 0`
+  whose physical compressed row `slot // ratio` is positive (physical padding
+  slot 0 is inert and omitted). The `index` component is omitted when no token
+  qualifies. Group-ending compaction runs once per forward during setup and may
+  synchronize the device, so it stays outside timed layers; aliased layers share
+  the same compacted index tensor. DeepSeek-V4.1 uses
   `torch.unique(slots // pool.page_size)` for full pages and unique SWA pages
   from `pool.translate_loc_from_full_to_swa(slots)` or
   `request_window.row_loc(...)` (repeat `req_pool_indices` by `extend_seq_lens`
   for extend; direct decode indices).
-- One mirror is reused per runner; `batch.kv_host_mirror` is attached before the
-  call and detached in `finally`.
+- One mirror is tied to one real request id and its request-pool row; a
+  multi-request batch or a request switch before release is rejected. Chunked
+  prefill chunks of the same request reuse the mirror; total extend tokens must
+  equal the prompt length and no extend may follow decode. `batch.kv_host_mirror`
+  is attached before the call and detached in `finally`.
 - After forward, `finish()` returns per-layer `slack_ms`; every expected layer
   must be covered or the wrapper fails. `hidden` is
-  `all_layers_hidden(slack, expected_layers)`.
-- On the first completed step per phase per runner, host rows are compared
-  bitwise with the same GPU source rows after timing is finished. Later steps
-  skip verification and log `"verified": false`; they are not labeled verified.
+  `all_layers_hidden(slack, expected_layers)` and, for Qwen4 early layers, also
+  requires exact finite non-negative `compressed_timing_ms` coverage. For Qwen4
+  layers with the `k`/`v`/`index` triple, the earlier window starts right after
+  compression (`publish_compressed_k`) and ends with the layer/main publication:
+  `start_to_publish_ms` spans early start to main publish start,
+  `done_to_layer_end_ms` is early copy done to layer end (the early slack), and
+  `copy_ms` spans early start to early done on the copy stream, so it is
+  queue-inclusive rather than an isolated copy kernel duration. The JSONL
+  `compressed_timing_ms` field is empty when the step has no early layers
+  (Qwen4 off a group boundary or DeepSeek-V4.1). This is distinct from
+  HiSparse's previous-token host backup, which runs on the scheduler/coordinator
+  path before forward, not in this per-layer two-stage publication.
+- On the first completed step per phase, host rows are compared bitwise with the
+  same GPU source rows after timing is finished. For Qwen4 QSA the first
+  completed index group is also verified, including when the first decode step
+  is off the group boundary (then the first later step whose plan has an
+  `index` component is verified). Other steps skip verification and log
+  `"verified": false`; they are not labeled verified. Verification is never a
+  full-history claim.
 - JSONL is appended per rank to `rank{rank}.jsonl` in `KV_PROBE_DIR`, using
   `torch.distributed.get_rank()` when initialized (rank 0 otherwise). Keys:
-  `rank`, `step`, `phase`, `slack_ms`, `hidden`, `tokens`, `bytes`, `verified`.
-  `tokens` is mirrored slots; `bytes` is the host mirror payload copied for that
-  step; `slack_ms` maps layer id to event slack milliseconds.
+  `rank`, `step`, `phase`, `slack_ms`, `compressed_timing_ms`, `hidden`,
+  `tokens`, `bytes`, `verified`. `tokens` is mirrored slots; `bytes` is the host
+  mirror payload copied for that step; `slack_ms` maps layer id to event slack
+  milliseconds.
+
+## Mirror lifetime and release
+
+The mirror is bound to the single real request's `(req_pool_idx,
+req_generation[req_pool_idx])` on the runner's `req_to_token_pool` (the same
+object as the scheduler's `tree_cache.req_to_token_pool`). The binding is stored
+as the explicit opt-in attribute `kv_host_mirror_bindings` on that pool, keyed
+by request-pool row, holding the mirror, row, generation and request id. Normal
+requests have no such attribute and are untouched.
+
+`RequestRetirer.release()` and `RequestRetirer.retract()` both call the
+production release helper before `release_kv_cache`. The helper releases
+HiSparse request state, then validates the opt-in binding against the current
+request row generation and request id, closes the mirror, and clears the
+binding only after `close()` succeeds. A stale generation or conflicting owner
+raises instead of closing another request's mirror; a second release is a
+no-op. Because every normal finish, max-token stop, abort and retract goes
+through this path, the mirror lifetime follows the real request lifecycle and
+does not rely on token countdown, garbage collection, or process teardown.
+`close()` drains the copy stream and releases native host rows exactly once; it
+is idempotent and refuses to release while a `read()` context is active.
+
+Any exception inside the probe wrapper (including forward, `finish()`,
+host-row verification and JSONL logging) closes and detaches the mirror so no
+native reservation is leaked. A request released through retraction ends its
+mirror; a resumed request is rejected and needs a fresh run.
+
+Caller responsibility: use an isolated deployment copy, decorate only the
+intended `ModelRunner.forward`, keep one real request per runner and probe
+directory, and let the normal scheduler request release run to completion. Do
+not share the request-pool rows with another mirror owner. Probe setup and
+verification run outside the timed layers; the wrapper adds no work inside
+layer timing.
+
+## Replay launcher
+
+`replay.py` replays the first request of a JSONL file (its `body` holds
+`messages`, `thinking_enabled`, `temperature` and `top_p`) on an isolated
+deployment whose `ModelRunner.forward` is decorated as above, then validates
+the probe logs. All paths are CLI arguments; no private paths or data are
+built in:
+
+```bash
+python benchmark/kv_host_mirror/replay.py \
+  --model qwen \
+  --model-dir /path/to/model \
+  --tokenizer-dir /path/to/tokenizer \
+  --request-file /path/to/request.jsonl \
+  --probe-dir /path/to/fresh_probe_dir
+```
+
+`--model` is `qwen` or `deepseek` (or pass `KV_PROBE_DIR` instead of
+`--probe-dir`). The probe directory must be fresh (absent or empty) and is
+exported as `KV_PROBE_DIR` to the in-process engine. Qwen launches with
+`language_model_only=False` and explicit high reasoning effort
+(`reasoning_effort="high"`); DeepSeek encodes requests with
+`DeepSeekRecipe.from_hf_tokenizer("dsv41", tok).encode(..., thinking=False)`
+and `language_model_only=True`. Both use TP=8, eager mode (CUDA graphs and
+overlap scheduling disabled).
+
+The launcher fails unless the logs prove: all 8 ranks present, both `extend`
+and `decode` phases with a verified step per phase and rank, every expected
+layer covered in every record including the last layer, finite non-negative
+`slack_ms` everywhere, contiguous steps with no duplicates, chunked `extend`
+tokens summing to the prompt length with no `extend` after `decode`, decode
+steps equal to `completion_tokens - 1`, rank agreement on
+steps/phases/layers/bytes, and non-empty probe data. No warmup request is issued
+or measured. Missing or stale data fails instead of passing vacuously.
 
 ## Limits
 
 `slack_ms` is only the event overlap margin between host-copy completion and
-layer end, not an end-to-end speedup measurement. Do not present event slack or
-`hidden` alone as a speedup claim. This adapter covers TP-only eager steps, does
+layer end, not an end-to-end speedup measurement. `copy_ms` is a queue-inclusive
+copy-stream span, not an isolated kernel duration. Do not present event slack,
+`compressed_timing_ms` or `hidden` alone as a speedup claim. Plan compaction
+runs once during setup
+outside timed layers and may add a device synchronization there; that setup cost
+is not part of the layer timing. This adapter covers TP-only eager steps, does
 not validate graph/speculative/DP/CP paths, only checks bitwise correctness on
-the first step per phase, and does not measure host interference or wall-clock
-latency. Keep the probe directory free of prompts, secrets, and user data.
+the first step per phase and the first Qwen index group (not full history),
+does not support retracted/resumed requests, and does not measure host
+interference or wall-clock latency. Native host rows are released through the
+real request release path, not garbage collection; if a process is killed before
+its request is released, cleanup is left to process teardown and is not
+validated here. Keep the probe directory free of prompts, secrets, and user
+data.

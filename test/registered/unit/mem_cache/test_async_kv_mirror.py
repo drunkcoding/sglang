@@ -9,12 +9,17 @@ CUDA events/copies only when CUDA is available; no test fakes elapsed time.
 import math
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 
+from sglang.srt.managers.req_types import FINISH_LENGTH
+from sglang.srt.managers.scheduler_components import request_retirer
 from sglang.srt.mem_cache.async_kv_mirror import AsyncKVHostPool, all_layers_hidden
 from sglang.srt.mem_cache.kv_mirror_plan import deepseek_v41_plan, qwen4_plan
+from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.test.ci.ci_register import register_cpu_ci, register_cuda_ci
+from sglang.test.scheduler_test_utils import FakeReq, release_only_retirer
 from sglang.test.test_utils import CustomTestCase
 
 register_cpu_ci(est_time=10, suite="base-a-test-cpu")
@@ -86,84 +91,245 @@ def _with(obj, **changes):
 class TestQwen4Plan(CustomTestCase):
     """Qwen QSA plan over real CPU tensors: layers, compressed rows, aliases."""
 
-    def test_nonconsecutive_layers_and_compressed_index(self):
+    def _check_entry_shapes(self, plan, layer_i_map):
+        for layer, i in layer_i_map.items():
+            entry = plan[layer]
+            for name, (source, indices) in entry.items():
+                self.assertEqual(indices.dtype, torch.long)
+                self.assertEqual(indices.ndim, 1)
+                self.assertEqual(indices.device, source.device)
+                selected = torch.index_select(source, 0, indices)
+                self.assertEqual(selected.shape[0], indices.numel())
+                self.assertEqual(selected.shape[1:], source.shape[1:])
+                self.assertEqual(selected.dtype, source.dtype)
+                self.assertEqual(selected.device.type, "cpu")
+
+    def test_nonconsecutive_layers_alias_and_compressed_index(self):
         pool = _qwen_pool()
-        slots = torch.tensor([0, 4, 8, 12, 16], dtype=torch.long)
-        plan = qwen4_plan(pool, slots)
+        slots = torch.tensor([4, 8, 12, 16, 19], dtype=torch.long)
+        positions = torch.tensor([3, 7, 11, 15, 18], dtype=torch.long)
+        plan = qwen4_plan(pool, slots, positions)
         self.assertEqual(list(plan), [3, 7, 11])
-        compressed = torch.tensor([0, 1, 2, 3, 4], dtype=torch.long)
+        # All but the incomplete tail (position 18 ends no group) compact here.
+        expected = torch.tensor([1, 2, 3, 4], dtype=torch.long)
+        index_tensor = plan[3]["index"][1]
         for layer, i in {3: 0, 7: 1, 11: 0}.items():
             entry = plan[layer]
             self.assertEqual(set(entry), {"k", "v", "index"})
             self.assertIs(entry["k"][0], pool.full_kv_pool.k_buffer[i])
             self.assertIs(entry["v"][0], pool.full_kv_pool.v_buffer[i])
             self.assertIs(entry["index"][0], pool.qsa_compressed_k_buffer_pool[i])
-            # Slots are shared by every component (alias), not recomputed.
+            # Slots are aliased by every full-KV component, not recomputed.
             self.assertIs(entry["k"][1], slots)
             self.assertIs(entry["v"][1], slots)
-            index_slots = entry["index"][1]
-            self.assertEqual(index_slots.dtype, torch.long)
-            self.assertEqual(index_slots.ndim, 1)
-            self.assertEqual(index_slots.device, slots.device)
-            torch.testing.assert_close(index_slots, compressed)
-            self.assertNotEqual(index_slots.data_ptr(), slots.data_ptr())
-            # Every plan component addresses valid source rows.
-            for source, indices in entry.values():
-                selected = torch.index_select(source, 0, indices)
-                self.assertEqual(selected.shape[0], slots.numel())
-                self.assertEqual(selected.shape[1:], source.shape[1:])
-                self.assertEqual(selected.device.type, "cpu")
+            # The compacted index selection is computed once and shared.
+            self.assertIs(entry["index"][1], index_tensor)
+            torch.testing.assert_close(entry["index"][1], expected)
+            self.assertNotEqual(entry["index"][1].data_ptr(), slots.data_ptr())
+        self._check_entry_shapes(plan, {3: 0, 7: 1, 11: 0})
         # Aliased nonconsecutive layers share sources; distinct slots do not.
         self.assertIs(plan[3]["k"][0], plan[11]["k"][0])
         self.assertIs(plan[3]["v"][0], plan[11]["v"][0])
         self.assertIs(plan[3]["index"][0], plan[11]["index"][0])
         self.assertIsNot(plan[3]["k"][0], plan[7]["k"][0])
 
-    def test_ratio_compression_truncates_slots(self):
+    def test_aligned_prefill_with_incomplete_tail(self):
         pool = _qwen_pool()
-        slots = torch.tensor([3, 7, 11], dtype=torch.long)
-        plan = qwen4_plan(pool, slots)
+        slots = torch.tensor([4, 8, 12, 16, 17, 18], dtype=torch.long)
+        positions = torch.tensor([0, 1, 2, 3, 4, 5], dtype=torch.long)
+        plan = qwen4_plan(pool, slots, positions)
+        # Only position 3 ends a ratio-4 group; 4 and 5 are the incomplete tail.
         torch.testing.assert_close(
-            plan[3]["index"][1], torch.tensor([0, 1, 2], dtype=torch.long)
+            plan[3]["index"][1], torch.tensor([4], dtype=torch.long)
         )
-        torch.testing.assert_close(plan[3]["k"][1], slots)
-        for entry in plan.values():
-            for source, indices in entry.values():
-                selected = torch.index_select(source, 0, indices)
-                self.assertEqual(selected.shape[0], slots.numel())
-                self.assertEqual(selected.shape[1:], source.shape[1:])
+        # K and V still mirror every slot, including the incomplete tail.
+        self.assertIs(plan[3]["k"][1], slots)
+        self.assertIs(plan[3]["v"][1], slots)
+        self._check_entry_shapes(plan, {3: 0, 7: 1, 11: 0})
 
-    def test_bad_slots_rejected(self):
+    def test_mixed_requests_group_ends_per_request(self):
         pool = _qwen_pool()
+        slots = torch.tensor([4, 5, 6, 7, 8, 9, 10, 11, 12, 13], dtype=torch.long)
+        # Request A is aligned and complete (0..3); request B has a 2-token tail.
+        positions = torch.tensor([0, 1, 2, 3, 0, 1, 2, 3, 4, 5], dtype=torch.long)
+        plan = qwen4_plan(pool, slots, positions)
+        torch.testing.assert_close(
+            plan[3]["index"][1], torch.tensor([1, 2], dtype=torch.long)
+        )
+        self._check_entry_shapes(plan, {3: 0, 7: 1, 11: 0})
+
+    def test_decode_off_and_on_group_boundary(self):
+        pool = _qwen_pool()
+        off_slots = torch.tensor([8], dtype=torch.long)
+        off_positions = torch.tensor([4], dtype=torch.long)
+        off_plan = qwen4_plan(pool, off_slots, off_positions)
+        # Off boundary: no group ends, so the index component is omitted.
+        for entry in off_plan.values():
+            self.assertEqual(set(entry), {"k", "v"})
+            self.assertIs(entry["k"][1], off_slots)
+            self.assertIs(entry["v"][1], off_slots)
+
+        on_slots = torch.tensor([8], dtype=torch.long)
+        on_positions = torch.tensor([3], dtype=torch.long)
+        on_plan = qwen4_plan(pool, on_slots, on_positions)
+        for entry in on_plan.values():
+            self.assertEqual(set(entry), {"k", "v", "index"})
+            torch.testing.assert_close(
+                entry["index"][1], torch.tensor([2], dtype=torch.long)
+            )
+        self._check_entry_shapes(on_plan, {3: 0, 7: 1, 11: 0})
+
+        # Mixed decode batch: only the request on the boundary is mirrored.
+        mixed_slots = torch.tensor([8, 9], dtype=torch.long)
+        mixed_positions = torch.tensor([3, 4], dtype=torch.long)
+        mixed_plan = qwen4_plan(pool, mixed_slots, mixed_positions)
+        torch.testing.assert_close(
+            mixed_plan[3]["index"][1], torch.tensor([2], dtype=torch.long)
+        )
+        self.assertIs(mixed_plan[3]["k"][1], mixed_slots)
+        self._check_entry_shapes(mixed_plan, {3: 0, 7: 1, 11: 0})
+
+    def test_physical_padding_slot_zero_omitted(self):
+        pool = _qwen_pool()
+        # A group-ending position in physical padding slot 0 (and any slot whose
+        # compressed row is 0) is inert and omitted; K/V still mirror the slots.
+        slots = torch.tensor([0, 3], dtype=torch.long)
+        positions = torch.tensor([3, 7], dtype=torch.long)
+        plan = qwen4_plan(pool, slots, positions)
+        for entry in plan.values():
+            self.assertEqual(set(entry), {"k", "v"})
+            self.assertIs(entry["k"][1], slots)
+            self.assertIs(entry["v"][1], slots)
+
+        slots = torch.tensor([0, 4], dtype=torch.long)
+        plan = qwen4_plan(pool, slots, positions)
+        torch.testing.assert_close(
+            plan[3]["index"][1], torch.tensor([1], dtype=torch.long)
+        )
+        self._check_entry_shapes(plan, {3: 0, 7: 1, 11: 0})
+
+    def test_index_plan_parity_with_qwen_write_plan(self):
+        from sglang.srt.layers.attention.qwen_sparse_attn_backend import (
+            QwenSparseAttnBackend,
+        )
+
+        ratio = 4
+        cache = torch.empty(256, 2, 3)
+        pool = SimpleNamespace(
+            full_attention_layer_id_mapping={3: 0},
+            qsa_compress_ratio=ratio,
+            full_kv_pool=SimpleNamespace(k_buffer=[cache], v_buffer=[cache]),
+            qsa_compressed_k_buffer_pool=[cache],
+        )
+        backend = object.__new__(QwenSparseAttnBackend)
+        backend.token_to_kv_pool = pool
+        cases = 0
+        for decode in (False, True):
+            for step in range(1, 25):
+                lengths = torch.tensor([step, step + 3, step + 6])
+                starts = lengths - 1 if decode else torch.tensor([0, 0, 4])
+                table = (
+                    torch.arange(40)[None, :] + torch.tensor([64, 128, 192])[:, None]
+                )
+                table = table.view(3, 5, 8).flip(1).reshape(3, 40)
+                positions = torch.cat(
+                    [
+                        torch.arange(start, length)
+                        for start, length in zip(starts, lengths)
+                    ]
+                )
+                slots = torch.cat(
+                    [
+                        row[start:length]
+                        for row, start, length in zip(table, starts, lengths)
+                    ]
+                )
+                batch = SimpleNamespace(
+                    forward_mode=SimpleNamespace(is_decode=lambda: decode),
+                    extend_seq_lens=lengths - starts,
+                    input_ids=slots,
+                )
+                writes, *_ = backend._qsa_build_write_plan(
+                    forward_batch=batch,
+                    speculative_paged=False,
+                    token_slot_table=table,
+                    sequence_lengths=lengths,
+                )
+                plan = qwen4_plan(pool, slots, positions)
+                expected = writes[writes > 0].long()
+                layer = plan[3]
+                observed = (
+                    layer["index"][1]
+                    if "index" in layer
+                    else torch.empty(0, dtype=torch.long)
+                )
+                self.assertTrue(
+                    torch.equal(observed, expected),
+                    (decode, step, expected, observed),
+                )
+                self.assertTrue(torch.equal(layer["k"][1], slots))
+                self.assertTrue(torch.equal(layer["v"][1], slots))
+                cases += 1
+        self.assertEqual(cases, 48)
+
+    def test_bad_slots_and_positions_rejected(self):
+        pool = _qwen_pool()
+        slots = torch.tensor([0, 4], dtype=torch.long)
+        positions = torch.tensor([3, 7], dtype=torch.long)
         with self.assertRaisesRegex(ValueError, "must not be empty"):
-            qwen4_plan(pool, torch.tensor([], dtype=torch.long))
+            qwen4_plan(pool, torch.tensor([], dtype=torch.long), positions)
         with self.assertRaisesRegex(ValueError, "must be 1D"):
-            qwen4_plan(pool, torch.tensor([[0, 4]], dtype=torch.long))
+            qwen4_plan(pool, torch.tensor([[0, 4]], dtype=torch.long), positions)
         with self.assertRaisesRegex(ValueError, "torch.long"):
-            qwen4_plan(pool, torch.tensor([0, 4], dtype=torch.int32))
+            qwen4_plan(pool, torch.tensor([0, 4], dtype=torch.int32), positions)
         with self.assertRaisesRegex(TypeError, "torch.Tensor"):
-            qwen4_plan(pool, [0, 4])
+            qwen4_plan(pool, [0, 4], positions)
+        # Positions are required explicitly, never defaulted or taken from MRoPE.
+        with self.assertRaises(TypeError):
+            qwen4_plan(pool, slots)
+        with self.assertRaisesRegex(TypeError, "torch.Tensor"):
+            qwen4_plan(pool, slots, None)
+        with self.assertRaisesRegex(ValueError, "must be 1D"):
+            qwen4_plan(pool, slots, torch.tensor([[3, 7]], dtype=torch.long))
+        with self.assertRaisesRegex(ValueError, "torch.long"):
+            qwen4_plan(pool, slots, torch.tensor([3, 7], dtype=torch.int32))
+        with self.assertRaisesRegex(ValueError, "does not match slots"):
+            qwen4_plan(pool, slots, torch.tensor([3], dtype=torch.long))
+        with self.assertRaisesRegex(ValueError, "zero-based non-negative"):
+            qwen4_plan(pool, slots, torch.tensor([-1, 7], dtype=torch.long))
+        meta_positions = torch.empty(2, dtype=torch.long, device="meta")
+        with self.assertRaisesRegex(ValueError, "positions are on meta"):
+            qwen4_plan(pool, slots, meta_positions)
 
     def test_bad_layout_rejected(self):
         slots = torch.tensor([0, 4], dtype=torch.long)
+        positions = torch.tensor([3, 7], dtype=torch.long)
         pool = _qwen_pool()
         with self.assertRaisesRegex(ValueError, "no full attention layers"):
-            qwen4_plan(_with(pool, full_attention_layer_id_mapping={}), slots)
+            qwen4_plan(
+                _with(pool, full_attention_layer_id_mapping={}), slots, positions
+            )
         for ratio in (0, -4, None, 1.5):
             with self.assertRaisesRegex(ValueError, "qsa_compress_ratio"):
-                qwen4_plan(_with(pool, qsa_compress_ratio=ratio), slots)
+                qwen4_plan(_with(pool, qsa_compress_ratio=ratio), slots, positions)
         with self.assertRaisesRegex(ValueError, "expected full_kv_pool"):
-            qwen4_plan(_with(pool, full_kv_pool=None), slots)
+            qwen4_plan(_with(pool, full_kv_pool=None), slots, positions)
         with self.assertRaisesRegex(ValueError, "is out of range"):
-            qwen4_plan(_with(pool, qsa_compressed_k_buffer_pool=[]), slots)
+            qwen4_plan(_with(pool, qsa_compressed_k_buffer_pool=[]), slots, positions)
         with self.assertRaisesRegex(ValueError, "is out of range"):
-            qwen4_plan(_with(pool, full_attention_layer_id_mapping={3: 2}), slots)
-        # Index device must match its source device.
-        meta_slots = torch.empty(2, dtype=torch.long, device="meta")
+            qwen4_plan(
+                _with(pool, full_attention_layer_id_mapping={3: 2}), slots, positions
+            )
+        # The index source device must match the compacted indices' device.
+        meta_index_buffers = [torch.empty(20, 4, device="meta") for _ in range(2)]
         with self.assertRaisesRegex(
-            ValueError, "source is on cpu but indices are on meta"
+            ValueError, "source is on meta but indices are on cpu"
         ):
-            qwen4_plan(pool, meta_slots)
+            qwen4_plan(
+                _with(pool, qsa_compressed_k_buffer_pool=meta_index_buffers),
+                slots,
+                positions,
+            )
 
 
 def _ds_kv_pool():
@@ -428,6 +594,135 @@ class TestDeepSeekV41Plan(CustomTestCase):
             plan_with_swa_state(torch.zeros(0, 2))
 
 
+class TestMirrorRequestRelease(CustomTestCase):
+    """Opt-in mirror release through the real RequestRetirer release helper."""
+
+    def _pool(self):
+        return ReqToTokenPool(
+            size=4,
+            max_context_len=8,
+            device="cpu",
+            enable_memory_saver=False,
+        )
+
+    def _bind(self, pool, idx, generation, request_id, events):
+        class Mirror:
+            def __init__(self):
+                self.closes = 0
+
+            def close(self):
+                self.closes += 1
+                events.append("close")
+
+        mirror = Mirror()
+        binding = SimpleNamespace(
+            mirror=mirror,
+            req_pool_idx=idx,
+            generation=generation,
+            request_id=request_id,
+        )
+        pool.kv_host_mirror_bindings = {idx: binding}
+        return binding, mirror
+
+    @staticmethod
+    def _req(rid, idx):
+        return FakeReq(
+            rid=rid,
+            finished_reason=FINISH_LENGTH(length=0),
+            cache_request_handle=object(),
+            kv=SimpleNamespace(
+                holds_kv=True,
+                holds_mamba=False,
+                retraction_backup=None,
+                req_pool_idx=idx,
+            ),
+        )
+
+    def test_release_and_retract_close_mirror_before_kv_free(self):
+        for verb in ("release", "retract"):
+            events = []
+            pool = self._pool()
+            idx = pool.alloc_rows(1)[0]
+            generation = int(pool.req_generation[idx])
+            binding, mirror = self._bind(pool, idx, generation, "rid", events)
+            hisparse = SimpleNamespace(
+                release_request=lambda req: events.append("hisparse")
+            )
+            retirer = release_only_retirer(
+                SimpleNamespace(req_to_token_pool=pool),
+                hisparse_coordinator=hisparse,
+            )
+            req = self._req("rid", idx)
+            if verb == "retract":
+                req.resumable_by_reprefill = True
+            with (
+                patch.object(request_retirer, "get_disagg") as get_disagg,
+                patch.object(
+                    request_retirer,
+                    "release_kv_cache",
+                    side_effect=lambda *args, **kwargs: events.append("free"),
+                ),
+            ):
+                get_disagg.return_value = SimpleNamespace(disaggregation_mode="null")
+                if verb == "release":
+                    retirer.release(req, checkpoint=False)
+                else:
+                    self.assertTrue(retirer.retract(req, offload_kv=False))
+            self.assertEqual(events, ["hisparse", "close", "free"])
+            self.assertEqual(mirror.closes, 1)
+            self.assertNotIn(idx, vars(pool)["kv_host_mirror_bindings"])
+            # Releasing the cleared binding again is a no-op.
+            retirer._release_mirror(req)
+            self.assertEqual(mirror.closes, 1)
+            self.assertEqual(len(events), 3)
+
+    def test_generation_mismatch_and_conflicting_owner_are_rejected(self):
+        events = []
+        pool = self._pool()
+        idx = pool.alloc_rows(1)[0]
+        generation = int(pool.req_generation[idx])
+        binding, mirror = self._bind(pool, idx, generation, "rid", events)
+        retirer = release_only_retirer(SimpleNamespace(req_to_token_pool=pool))
+
+        # Simulate the pool row being reused: its generation advances while the
+        # stale binding still names the old request.
+        pool.free_rows([idx])
+        self.assertEqual(pool.alloc_rows(1)[0], idx)
+        self.assertNotEqual(int(pool.req_generation[idx]), generation)
+        with self.assertRaisesRegex(RuntimeError, "generation"):
+            retirer._release_request_state(self._req("rid", idx))
+        self.assertEqual(events, [])
+        self.assertEqual(mirror.closes, 0)
+        self.assertIs(vars(pool)["kv_host_mirror_bindings"][idx], binding)
+
+        # Same generation but a different request owner is also rejected.
+        events = []
+        pool = self._pool()
+        idx = pool.alloc_rows(1)[0]
+        generation = int(pool.req_generation[idx])
+        binding, mirror = self._bind(pool, idx, generation, "rid", events)
+        retirer = release_only_retirer(SimpleNamespace(req_to_token_pool=pool))
+        with self.assertRaisesRegex(RuntimeError, "owner"):
+            retirer._release_request_state(self._req("other", idx))
+        self.assertEqual(events, [])
+        self.assertEqual(mirror.closes, 0)
+        self.assertIs(vars(pool)["kv_host_mirror_bindings"][idx], binding)
+
+    def test_normal_request_without_binding_is_unchanged(self):
+        events = []
+        pool = self._pool()
+        idx = pool.alloc_rows(1)[0]
+        retirer = release_only_retirer(SimpleNamespace(req_to_token_pool=pool))
+        req = self._req("rid", idx)
+        with patch.object(
+            request_retirer,
+            "release_kv_cache",
+            side_effect=lambda *args, **kwargs: events.append("free"),
+        ):
+            retirer.release(req, checkpoint=False)
+        self.assertEqual(events, ["free"])
+
+
 def _cuda_sources(device):
     src0 = torch.arange(24, dtype=torch.float32, device=device).reshape(6, 4)
     src1 = torch.arange(24, 48, dtype=torch.float32, device=device).reshape(6, 4)
@@ -453,7 +748,9 @@ class TestAsyncKVHostPoolCuda(CustomTestCase):
 
     def _pool(self):
         sources = _cuda_sources(torch.device("cuda"))
-        return AsyncKVHostPool(_cuda_plan(sources)), sources
+        pool = AsyncKVHostPool(_cuda_plan(sources))
+        self.addCleanup(pool.close)
+        return pool, sources
 
     def test_host_data_and_last_layer_slack(self):
         pool, sources = self._pool()
@@ -552,28 +849,114 @@ class TestAsyncKVHostPoolCuda(CustomTestCase):
             with stale:
                 pass
 
+    def _assert_native_backed(self, pool, layer, comp, host_view):
+        action = pool._actions[layer][comp]
+        native = action.pool.data_refs[action.host_layer]
+        self.assertEqual(
+            host_view.untyped_storage().data_ptr(),
+            native.untyped_storage().data_ptr(),
+        )
+        start = host_view.data_ptr()
+        end = start + host_view.numel() * host_view.element_size()
+        self.assertGreaterEqual(start, native.data_ptr())
+        self.assertLessEqual(
+            end, native.data_ptr() + native.numel() * native.element_size()
+        )
+
     def test_reader_reuse_keeps_buffers_and_refreshes_data(self):
         pool, _ = self._pool()
         _complete_step(pool, (0, 1))
         with pool.read(0) as outputs:
             first_ptr = outputs["kv"].data_ptr()
             first = outputs["kv"].clone()
+            self._assert_native_backed(pool, 0, "kv", outputs["kv"])
         self.assertEqual(tuple(first.shape), (3, 4))
 
+        # The same physical slots keep their native host rows and pointer.
         refreshed = _cuda_sources(torch.device("cuda"))
         refreshed[0] = (
             refreshed[0][0] + 1000.0,
-            torch.tensor([5, 2, 0], dtype=torch.long, device="cuda"),
+            torch.tensor([4, 1, 5], dtype=torch.long, device="cuda"),
         )
         pool.begin_step(_cuda_plan(refreshed))
         _complete_step(pool, (0, 1))
         with pool.read(0) as outputs:
             self.assertEqual(outputs["kv"].data_ptr(), first_ptr)
+            self._assert_native_backed(pool, 0, "kv", outputs["kv"])
             src, idx = refreshed[0]
             torch.testing.assert_close(outputs["kv"], src.index_select(0, idx).cpu())
             self.assertFalse(torch.equal(outputs["kv"], first))
 
-        # A shape change reallocates the host buffer instead of reusing it.
+        # Reordered different rows map to scattered native host rows; the
+        # physical row mapping and native storage pointers stay stable, while
+        # the typed read gathers from those rows.
+        refreshed_action = pool._actions[0]["kv"]
+        refreshed_native = refreshed_action.pool.data_refs[refreshed_action.host_layer]
+        refreshed_storage_ptr = refreshed_native.untyped_storage().data_ptr()
+        refreshed_mapping = dict(
+            zip(
+                refreshed_action.device_rows.tolist(),
+                refreshed_action.host_rows.tolist(),
+            )
+        )
+        reordered = _cuda_sources(torch.device("cuda"))
+        reordered[0] = (
+            reordered[0][0] + 2000.0,
+            torch.tensor([5, 2, 4], dtype=torch.long, device="cuda"),
+        )
+        pool.begin_step(_cuda_plan(reordered))
+        _complete_step(pool, (0, 1))
+        reordered_action = pool._actions[0]["kv"]
+        self.assertIs(reordered_action.pool, refreshed_action.pool)
+        self.assertEqual(reordered_action.host_layer, refreshed_action.host_layer)
+        reordered_native = reordered_action.pool.data_refs[reordered_action.host_layer]
+        self.assertEqual(
+            reordered_native.untyped_storage().data_ptr(), refreshed_storage_ptr
+        )
+        reordered_mapping = dict(
+            zip(
+                reordered_action.device_rows.tolist(),
+                reordered_action.host_rows.tolist(),
+            )
+        )
+        self.assertEqual(reordered_mapping[5], refreshed_mapping[5])
+        self.assertEqual(reordered_mapping[4], refreshed_mapping[4])
+        self.assertNotIn(2, refreshed_mapping)
+        self.assertEqual(len(set(reordered_mapping.values())), 3)
+        with pool.read(0) as outputs:
+            self.assertNotEqual(
+                outputs["kv"].untyped_storage().data_ptr(),
+                reordered_native.untyped_storage().data_ptr(),
+            )
+            src, idx = reordered[0]
+            torch.testing.assert_close(outputs["kv"], src.index_select(0, idx).cpu())
+        reordered_again = _cuda_sources(torch.device("cuda"))
+        reordered_again[0] = (
+            reordered_again[0][0] + 3000.0,
+            torch.tensor([5, 2, 4], dtype=torch.long, device="cuda"),
+        )
+        pool.begin_step(_cuda_plan(reordered_again))
+        _complete_step(pool, (0, 1))
+        again_action = pool._actions[0]["kv"]
+        again_native = again_action.pool.data_refs[again_action.host_layer]
+        self.assertEqual(
+            again_native.untyped_storage().data_ptr(), refreshed_storage_ptr
+        )
+        self.assertEqual(
+            dict(
+                zip(
+                    again_action.device_rows.tolist(),
+                    again_action.host_rows.tolist(),
+                )
+            ),
+            reordered_mapping,
+        )
+        with pool.read(0) as outputs:
+            src, idx = reordered_again[0]
+            torch.testing.assert_close(outputs["kv"], src.index_select(0, idx).cpu())
+
+        # A shape change allocates a new host layout; 6x2 float32 rows stay
+        # 8-byte aligned for the native copy kernel.
         resized = _cuda_sources(torch.device("cuda"))
         resized[0] = (
             torch.arange(12, dtype=torch.float32, device="cuda").reshape(6, 2),
@@ -584,8 +967,67 @@ class TestAsyncKVHostPoolCuda(CustomTestCase):
         with pool.read(0) as outputs:
             self.assertNotEqual(outputs["kv"].data_ptr(), first_ptr)
             self.assertEqual(tuple(outputs["kv"].shape), (3, 2))
+            self._assert_native_backed(pool, 0, "kv", outputs["kv"])
             src, idx = resized[0]
             torch.testing.assert_close(outputs["kv"], src.index_select(0, idx).cpu())
+
+    def test_pending_ready_layer_is_readable_before_global_finish(self):
+        pool, sources = self._pool()
+        pool.publish(0)
+        # Synchronize the copy stream (no timing sleep) so layer 0's queued copy
+        # is observably complete while the step is still active.
+        pool._copy_stream.synchronize()
+        self.assertTrue(pool.layer_ready(0))
+        self.assertFalse(pool.layer_ready(1))
+        with self.assertRaisesRegex(RuntimeError, "requires finish"):
+            pool.read(1)
+        with pool.read(0) as outputs:
+            src, idx = sources[0]
+            torch.testing.assert_close(outputs["kv"], src.index_select(0, idx).cpu())
+        pool.mark_layer_end(0)
+        pool.publish(1)
+        pool.mark_layer_end(1)
+        slack = pool.finish()
+        self.assertEqual(set(slack), {0, 1})
+        with pool.read(1) as outputs:
+            src, idx = sources[1]
+            torch.testing.assert_close(outputs["kv"], src.index_select(0, idx).cpu())
+
+    def test_close_drains_abort_is_idempotent_and_releases_native_rows(self):
+        pool, _ = self._pool()
+        natives = [state.pool for state in pool._owner._pool_states.values()]
+        self.assertTrue(natives)
+        for native in natives:
+            self.assertLess(native.available_size(), native.num_host_pages)
+        # Abort mid-step: only layer 0 has queued copy work and the step never
+        # reaches finish().
+        pool.publish(0)
+        pool.close()
+        for native in natives:
+            self.assertEqual(native.available_size(), native.num_host_pages)
+        # A second close is a no-op and does not release native rows twice.
+        pool.close()
+        for native in natives:
+            self.assertEqual(native.available_size(), native.num_host_pages)
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            pool.read(0)
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            pool.publish(0)
+        self.assertFalse(pool.layer_ready(0))
+
+    def test_in_use_reader_rejects_close(self):
+        pool, _ = self._pool()
+        _complete_step(pool, (0, 1))
+        with pool.read(0) as outputs:
+            with self.assertRaisesRegex(RuntimeError, "readers are active"):
+                pool.close()
+            self.assertIn("kv", outputs)
+        # The rejected close left the pool usable; close succeeds afterwards.
+        with pool.read(1) as outputs:
+            self.assertIn("kv", outputs)
+        pool.close()
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            pool.read(0)
 
     def test_producer_stream_must_match_between_publish_and_end(self):
         pool, _ = self._pool()

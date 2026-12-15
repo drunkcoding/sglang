@@ -2,9 +2,11 @@
 
 A plan maps an absolute layer id to ``{component: (source_tensor, indices)}``.
 All indices are 1D ``torch.long`` tensors on the same device as their source
-tensor, and no plan builder synchronizes the device or changes the source
-buffers' byte layout. Plans may be built from CPU tensors for tests;
-``AsyncKVHostPool`` still requires CUDA tensors when it consumes them.
+tensor, and no plan builder changes the source buffers' byte layout. Plans
+avoid device synchronization except for ``qwen4_plan``'s one-time boolean
+compaction of index slots, which may synchronize the device and must therefore
+run during setup, outside timed layers. Plans may be built from CPU tensors for
+tests; ``AsyncKVHostPool`` still requires CUDA tensors when it consumes them.
 """
 
 import torch
@@ -47,13 +49,39 @@ def _pair(source: torch.Tensor, indices: torch.Tensor, what: str) -> tuple:
     return source, indices
 
 
-def qwen4_plan(pool, slots: torch.Tensor) -> dict:
+def qwen4_plan(pool, slots: torch.Tensor, positions: torch.Tensor) -> dict:
     """Per-layer plan for Qwen4-Exp QSA pools.
 
-    ``slots`` addresses full-KV token rows; compressed index rows are addressed
-    by ``slots // pool.qsa_compress_ratio``.
+    ``slots`` address full-KV token rows and ``positions`` are the explicit
+    zero-based logical token positions of those rows (``batch.positions``,
+    never MRoPE); callers must always pass them. Full-KV ``k``/``v`` components
+    mirror every slot. ``index`` mirrors only the tokens that end a compression
+    group, ``(position + 1) % qsa_compress_ratio == 0``, and whose physical
+    compressed row ``slot // qsa_compress_ratio`` is positive (physical padding
+    slot 0 is inert and never mirrored). When no token qualifies, the ``index``
+    component is omitted. Layers sharing a mapping index keep aliasing the same
+    backing sources and the compacted index selection is shared by every layer.
+
+    Compaction runs once per call and may synchronize the device; callers must
+    build plans during setup, outside timed layers.
     """
     _check_long_1d("slots", slots)
+    _check_long_1d("positions", positions)
+    if positions.numel() != slots.numel():
+        raise ValueError(
+            f"positions length {positions.numel()} does not match slots "
+            f"length {slots.numel()}"
+        )
+    if positions.device != slots.device:
+        raise ValueError(
+            f"positions are on {positions.device} but slots are on {slots.device}"
+        )
+    if positions.is_cuda:
+        torch._assert_async(
+            (positions >= 0).all(), "positions must be zero-based non-negative"
+        )
+    elif bool((positions < 0).any().item()):
+        raise ValueError("positions must be zero-based non-negative")
     mapping = getattr(pool, "full_attention_layer_id_mapping", None)
     if not mapping:
         raise ValueError("empty qwen4 plan: no full attention layers")
@@ -68,11 +96,17 @@ def qwen4_plan(pool, slots: torch.Tensor) -> dict:
         raise ValueError(
             "unsupported full KV layout: expected full_kv_pool k_buffer and v_buffer"
         )
-    compressed_slots = slots // ratio
+    compressed = slots // ratio
+    keep = ((positions + 1) % ratio == 0) & (compressed > 0)
+    # Compacted once here (setup, outside timed layers); shared as an alias by
+    # every layer. Boolean indexing may synchronize the device.
+    index_slots = compressed[keep]
+    if index_slots.numel() == 0:
+        index_slots = None
     plan = {}
     for layer_id, i in mapping.items():
         layer = int(layer_id)
-        plan[layer] = {
+        entry = {
             "k": _pair(
                 _buffer(k_buffers, i, "full_kv_pool.k_buffer"),
                 slots,
@@ -83,12 +117,11 @@ def qwen4_plan(pool, slots: torch.Tensor) -> dict:
                 slots,
                 f"layer {layer} v",
             ),
-            "index": _pair(
-                _buffer(index_buffers, i, "qsa_compressed_k_buffer_pool"),
-                compressed_slots,
-                f"layer {layer} index",
-            ),
         }
+        index_source = _buffer(index_buffers, i, "qsa_compressed_k_buffer_pool")
+        if index_slots is not None:
+            entry["index"] = _pair(index_source, index_slots, f"layer {layer} index")
+        plan[layer] = entry
     if not plan:
         raise ValueError("empty qwen4 plan")
     return plan

@@ -100,16 +100,13 @@ class RequestRetirer:
             # No-op once the group retired; member rows are not freed here.
             self.beam_coordinator.retire_group(req)
         discard_kv_cache_backup(req, self.tree_cache)
-        # HiSparse clears its mapping of the row before the row is freed.
-        if req.kv.holds_kv and self.hisparse_coordinator is not None:
-            self.hisparse_coordinator.release_request(req)
+        self._release_request_state(req)
         if req.kv.holds_kv or req.kv.holds_mamba:
             release_kv_cache(req, self.tree_cache, checkpoint=checkpoint)
 
     def retract(self, req: Req, *, offload_kv: bool) -> bool:
         """Release a retracted request's memory uncheckpointed; return whether it can resume."""
-        if req.kv.holds_kv and self.hisparse_coordinator is not None:
-            self.hisparse_coordinator.release_request(req)
+        self._release_request_state(req)
 
         # PD decode backs the KV up to host to restore it without recompute; a caller
         # that will rebootstrap passes offload_kv=False to skip the copy.
@@ -129,6 +126,51 @@ class RequestRetirer:
         if req.kv.holds_kv or req.kv.holds_mamba:
             release_kv_cache(req, self.tree_cache, checkpoint=False)
         return resumable
+
+    def _release_request_state(self, req: Req) -> None:
+        """Release HiSparse and opt-in mirror state before the KV row is freed."""
+        if not req.kv.holds_kv:
+            return
+        # HiSparse clears its mapping of the row before the row is freed.
+        if self.hisparse_coordinator is not None:
+            self.hisparse_coordinator.release_request(req)
+        self._release_mirror(req)
+
+    def _release_mirror(self, req: Req) -> None:
+        """Close an opt-in request-bound mirror, refusing a stale or other owner."""
+        tree_cache = self.tree_cache
+        if tree_cache is None:
+            return
+        pool = vars(tree_cache).get("req_to_token_pool")
+        if pool is None:
+            return
+        bindings = vars(pool).get("kv_host_mirror_bindings")
+        if not bindings:
+            return
+        req_pool_idx = getattr(req.kv, "req_pool_idx", None)
+        if req_pool_idx is None:
+            return
+        req_pool_idx = int(req_pool_idx)
+        binding = bindings.get(req_pool_idx)
+        if binding is None:
+            return
+        cell = pool.req_generation[req_pool_idx]
+        generation = int(cell.item()) if hasattr(cell, "item") else int(cell)
+        bound_generation = int(binding.generation)
+        if bound_generation != generation:
+            raise RuntimeError(
+                f"stale kv_host_mirror binding for req row {req_pool_idx}: "
+                f"generation {bound_generation} != {generation}"
+            )
+        bound_idx = int(getattr(binding, "req_pool_idx", req_pool_idx))
+        if bound_idx != req_pool_idx or binding.request_id != req.rid:
+            raise RuntimeError(
+                f"conflicting kv_host_mirror owner for req row {req_pool_idx}: "
+                f"row {bound_idx} request {binding.request_id!r} != "
+                f"row {req_pool_idx} request {req.rid!r}"
+            )
+        binding.mirror.close()
+        del bindings[req_pool_idx]
 
     def abort_retracted(self, req: Req, *, reason: FINISH_ABORT) -> None:
         """Abort a retracted request that will not be requeued. Not finished in place:

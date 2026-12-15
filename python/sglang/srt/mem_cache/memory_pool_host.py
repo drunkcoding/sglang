@@ -736,6 +736,138 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
                 f"Unsupported V4 paged host layout/backend: {self.layout}/{io_backend}"
             )
 
+    def backup_rows_per_layer(
+        self, host_rows, device_rows, layer_id, source: torch.Tensor | None = None
+    ):
+        """Copy one layer's physical page rows from device to host.
+
+        ``host_rows`` and ``device_rows`` are physical page ROW indices (not
+        token IDs) into the ``layer_first`` layer buffers. This is the reverse
+        of :meth:`load_to_device_per_layer` and issues the native
+        ``transfer_kv_per_layer_mla`` copy without any host gather or sync.
+
+        ``source`` optionally overrides the bound ``device_buffers[layer_id]``
+        with an explicit contiguous 2-D byte row view of the same native
+        device, so factory pools can mirror a fresh same-shape source without
+        mutating ``device_buffers`` or ``device_ptrs``.
+        """
+        if self.layout != "layer_first":
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer requires layer_first "
+                f"layout, got {self.layout!r}"
+            )
+        if (
+            isinstance(layer_id, bool)
+            or not isinstance(layer_id, int)
+            or not 0 <= layer_id < self.layer_num
+        ):
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer layer_id {layer_id!r} "
+                f"out of bounds for {self.layer_num} layers"
+            )
+        # The native per-layer copy moves 8-byte words. Narrower or misaligned
+        # row widths have no fallback here, so refuse instead of no-oping.
+        if self.item_bytes <= 0 or self.item_bytes % 8 != 0:
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer requires item_bytes "
+                f"divisible by 8, got {self.item_bytes}"
+            )
+        host_layer = self.data_refs[layer_id]
+        bound_device_layer = self.device_buffers[layer_id]
+        # The native kernel addresses rows by data_ptr(), which already includes
+        # any nonzero storage_offset of a contiguous per-layer slice.  Only the
+        # 8-byte word alignment and the row layout need checking here.
+        if (
+            not torch.is_tensor(host_layer)
+            or host_layer.dtype != self.dtype
+            or host_layer.dim() != 2
+            or host_layer.shape[0] != self.num_host_pages
+            or host_layer.shape[1] != self.item_bytes
+            or not host_layer.is_contiguous()
+            or host_layer.device.type != "cpu"
+            or not host_layer.is_pinned()
+            or host_layer.data_ptr() % 8 != 0
+        ):
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer host layer {layer_id} "
+                "must be contiguous pinned CPU row storage of item_bytes rows "
+                "with an 8-byte aligned data pointer"
+            )
+        if source is None:
+            device_layer = bound_device_layer
+            device_row_bytes = (
+                device_layer.shape[1] * device_layer.element_size()
+                if torch.is_tensor(device_layer) and device_layer.dim() == 2
+                else -1
+            )
+            if (
+                not torch.is_tensor(device_layer)
+                or not device_layer.is_cuda
+                or device_row_bytes != self.item_bytes
+                or not device_layer.is_contiguous()
+                or device_layer.data_ptr() % 8 != 0
+            ):
+                raise ValueError(
+                    f"{self.pool_name} backup_rows_per_layer device layer "
+                    f"{layer_id} must be contiguous CUDA row storage of "
+                    "item_bytes rows with an 8-byte aligned data pointer"
+                )
+        else:
+            device_layer = source
+            if (
+                not torch.is_tensor(device_layer)
+                or device_layer.dtype != self.dtype
+                or device_layer.dim() != 2
+                or device_layer.shape[0] <= 0
+                or device_layer.shape[1] != self.item_bytes
+                or not device_layer.is_cuda
+                or not device_layer.is_contiguous()
+                or device_layer.data_ptr() % 8 != 0
+            ):
+                raise ValueError(
+                    f"{self.pool_name} backup_rows_per_layer source override "
+                    f"for layer {layer_id} must be a contiguous 2-D uint8 "
+                    "CUDA row source of item_bytes rows with an 8-byte aligned "
+                    "data pointer"
+                )
+            if (
+                torch.is_tensor(bound_device_layer)
+                and device_layer.device != bound_device_layer.device
+            ):
+                raise ValueError(
+                    f"{self.pool_name} backup_rows_per_layer source override "
+                    f"for layer {layer_id} is not on the native device "
+                    f"{bound_device_layer.device}"
+                )
+        for name, rows in (("host_rows", host_rows), ("device_rows", device_rows)):
+            if (
+                not torch.is_tensor(rows)
+                or rows.dtype != torch.int64
+                or rows.dim() != 1
+                or not rows.is_cuda
+                or not rows.is_contiguous()
+                or rows.device != device_layer.device
+            ):
+                raise ValueError(
+                    f"{self.pool_name} backup_rows_per_layer {name} must be a "
+                    "contiguous 1-D int64 CUDA tensor of physical row indices "
+                    f"on device layer {layer_id}'s CUDA device"
+                )
+        if host_rows.numel() != device_rows.numel():
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer row count mismatch: "
+                f"host={host_rows.numel()}, device={device_rows.numel()}"
+            )
+        if host_rows.numel() == 0:
+            return
+        transfer_kv_per_layer_mla(
+            src=device_layer,
+            dst=host_layer,
+            src_indices=device_rows,
+            dst_indices=host_rows,
+            item_size=self.item_bytes,
+        )
+
     def get_data_page(self, index, flat=True):
         index = int(index) // self.slot_page_size
         if self.layout == "layer_first":

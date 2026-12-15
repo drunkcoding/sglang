@@ -13,6 +13,7 @@ import json
 import math
 import os
 import weakref
+from collections.abc import Mapping
 
 import torch
 
@@ -23,14 +24,39 @@ __all__ = ["observe_forward"]
 
 _MISSING = object()
 _RUNNERS = weakref.WeakKeyDictionary()
+_MIRROR_BINDINGS_ATTR = "kv_host_mirror_bindings"
+
+
+class _MirrorBinding:
+    """Opt-in mirror ownership stored on ``ReqToTokenPool`` for release."""
+
+    __slots__ = ("mirror", "req_pool_idx", "generation", "request_id")
+
+    def __init__(self, mirror, req_pool_idx, generation, request_id):
+        self.mirror = mirror
+        self.req_pool_idx = int(req_pool_idx)
+        self.generation = int(generation)
+        self.request_id = request_id
 
 
 class _RunnerState:
-    __slots__ = ("mirror", "verified_phases", "fallback_step")
+    __slots__ = (
+        "mirror",
+        "binding",
+        "pool",
+        "request_id",
+        "verified_phases",
+        "index_verified",
+        "fallback_step",
+    )
 
     def __init__(self):
         self.mirror = None
+        self.binding = None
+        self.pool = None
+        self.request_id = None
         self.verified_phases = set()
+        self.index_verified = False
         self.fallback_step = 0
 
 
@@ -52,6 +78,172 @@ def _state_for(runner) -> _RunnerState:
     return state
 
 
+def _request_target(runner, batch):
+    """Return the single real request's (id, pool row, generation, pool)."""
+    rids = getattr(batch, "rids", None)
+    if rids is None:
+        reqs = getattr(batch, "reqs", None)
+        if isinstance(reqs, (list, tuple)) and len(reqs) == 1:
+            rids = [getattr(reqs[0], "rid", None)]
+    if not isinstance(rids, (list, tuple)) or len(rids) != 1:
+        raise _unsupported("exactly one real request per batch is supported")
+    request_id = rids[0]
+    if isinstance(request_id, bool) or not isinstance(request_id, (str, int)):
+        raise _unsupported("missing real request id")
+    pool = getattr(runner, "req_to_token_pool", None)
+    generation_tensor = getattr(pool, "req_generation", None)
+    if pool is None or not torch.is_tensor(generation_tensor):
+        raise _unsupported("missing req_to_token_pool.req_generation")
+    indices = getattr(batch, "req_pool_indices_cpu", None)
+    if not torch.is_tensor(indices) or indices.numel() == 0:
+        indices = getattr(batch, "req_pool_indices", None)
+    if not torch.is_tensor(indices) or indices.numel() != 1:
+        raise _unsupported("exactly one req_pool_index is required")
+    try:
+        req_pool_idx = int(indices.detach().flatten()[0].to("cpu").item())
+    except (TypeError, ValueError, RuntimeError) as exc:
+        raise _unsupported("invalid req_pool_index") from exc
+    if req_pool_idx < 0 or req_pool_idx >= int(generation_tensor.shape[0]):
+        raise _unsupported("req_pool_index out of range")
+    cell = generation_tensor[req_pool_idx]
+    generation = int(cell.item()) if hasattr(cell, "item") else int(cell)
+    return request_id, req_pool_idx, generation, pool
+
+
+def _bindings_map(pool):
+    return vars(pool).get(_MIRROR_BINDINGS_ATTR)
+
+
+def _binding_is_active(state) -> bool:
+    if state.binding is None or state.pool is None:
+        return False
+    bindings = _bindings_map(state.pool)
+    return bool(bindings and bindings.get(state.binding.req_pool_idx) is state.binding)
+
+
+def _reset_request_state(state) -> None:
+    state.mirror = None
+    state.binding = None
+    state.pool = None
+    state.request_id = None
+    state.verified_phases.clear()
+    state.index_verified = False
+
+
+def _close_and_detach(state):
+    """Close the mirror and clear its opt-in binding; return a close error."""
+    mirror = state.mirror
+    binding = state.binding
+    pool = state.pool
+    closed = True
+    close_exc = None
+    if mirror is not None:
+        try:
+            mirror.close()
+        except BaseException as exc:
+            closed = False
+            close_exc = exc
+    if closed and binding is not None and pool is not None:
+        bindings = _bindings_map(pool)
+        if bindings is not None and bindings.get(binding.req_pool_idx) is binding:
+            bindings.pop(binding.req_pool_idx, None)
+    _reset_request_state(state)
+    return close_exc
+
+
+def _ensure_mirror(state, request_id, req_pool_idx, generation, pool, plan):
+    if state.mirror is not None and not _binding_is_active(state):
+        if state.request_id == request_id:
+            raise _unsupported("mirror was released before the request ended")
+        _reset_request_state(state)
+    if state.mirror is None:
+        bindings = _bindings_map(pool)
+        if bindings is None:
+            bindings = {}
+            setattr(pool, _MIRROR_BINDINGS_ATTR, bindings)
+        if req_pool_idx in bindings:
+            raise _unsupported(
+                f"conflicting kv_host_mirror owner on req row {req_pool_idx}"
+            )
+        mirror = AsyncKVHostPool(plan, req_pool_idx=req_pool_idx)
+        binding = _MirrorBinding(mirror, req_pool_idx, generation, request_id)
+        bindings[req_pool_idx] = binding
+        state.mirror = mirror
+        state.binding = binding
+        state.pool = pool
+        state.request_id = request_id
+        return mirror
+    binding = state.binding
+    if (
+        state.request_id != request_id
+        or binding is None
+        or binding.req_pool_idx != req_pool_idx
+        or binding.generation != generation
+        or state.pool is not pool
+    ):
+        raise _unsupported("request changed before mirror release")
+    mirror = state.mirror
+    mirror.begin_step(plan)
+    return mirror
+
+
+def _plan_has_index(plan) -> bool:
+    return any("index" in comps for comps in plan.values())
+
+
+_EARLY_TIMING_KEYS = ("start_to_publish_ms", "done_to_layer_end_ms", "copy_ms")
+
+
+def _plan_early_layers(plan) -> list[int]:
+    """Layers planned for the two-stage Qwen4 early compressed-index copy."""
+    return sorted(
+        layer
+        for layer, comps in plan.items()
+        if {"k", "v", "index"} <= set(comps)
+    )
+
+
+def _early_hidden(early_ms, expected_layers) -> bool:
+    """Whether every planned early layer has finite, non-negative telemetry."""
+    if not expected_layers:
+        return isinstance(early_ms, Mapping) and not early_ms
+    if not isinstance(early_ms, Mapping) or set(early_ms) != set(expected_layers):
+        return False
+    for layer in expected_layers:
+        values = early_ms.get(layer)
+        if not isinstance(values, Mapping):
+            return False
+        if set(values) != set(_EARLY_TIMING_KEYS):
+            return False
+        for key in _EARLY_TIMING_KEYS:
+            value = values[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return False
+            if not math.isfinite(value) or value < 0:
+                return False
+    return True
+
+
+def _early_record(early_ms, expected_layers) -> dict:
+    record = {}
+    if not expected_layers or not isinstance(early_ms, Mapping):
+        return record
+    for layer in expected_layers:
+        values = early_ms.get(layer)
+        if not isinstance(values, Mapping):
+            continue
+        entry = {}
+        for key in _EARLY_TIMING_KEYS:
+            value = values.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            if not math.isfinite(value):
+                continue
+            entry[key] = float(value)
+        record[str(layer)] = entry
+    return record
+
+
 def _phase(batch) -> str | None:
     mode = getattr(batch, "forward_mode", None)
     if mode is None:
@@ -70,9 +262,7 @@ def _check_spec(runner, batch) -> None:
         getattr(runner, "spec_algorithm", None),
         getattr(batch, "spec_algorithm", None),
     ):
-        if source is not None and not (
-            hasattr(source, "is_none") and source.is_none()
-        ):
+        if source is not None and not (hasattr(source, "is_none") and source.is_none()):
             raise _unsupported("speculative decoding")
     if getattr(batch, "spec_info", None) is not None:
         raise _unsupported("speculative decoding")
@@ -167,8 +357,15 @@ def _build_plan(runner, batch, phase: str, slots: torch.Tensor) -> dict:
         getattr(pool, "full_attention_layer_id_mapping", None) is not None
         or getattr(pool, "qsa_compress_ratio", None) is not None
     ):
+        # Qwen4 group-ending compaction needs logical positions; use
+        # batch.positions, never MRoPE positions. Built once per forward here,
+        # outside layer timing; the compaction may synchronize the device.
+        positions = getattr(batch, "positions", None)
+        if not torch.is_tensor(positions) or positions.numel() != slots.numel():
+            raise _unsupported("Qwen4 QSA plan requires batch.positions")
+        positions = positions.long().flatten().to(slots.device)
         try:
-            return qwen4_plan(pool, slots)
+            return qwen4_plan(pool, slots, positions)
         except ValueError as exc:
             raise _unsupported(f"Qwen4 QSA plan: {exc}") from exc
 
@@ -273,87 +470,99 @@ def observe_forward(fn):
         if runner is None or batch is None:
             raise _unsupported("observe_forward expects (self, forward_batch)")
 
-        phase = _phase(batch)
-        if phase is None:
-            return fn(*args, **kwargs)
-
-        _check_parallel(runner, batch)
-        _check_no_capture(runner)
-
-        out_cache_loc = getattr(batch, "out_cache_loc", None)
-        if (
-            not torch.is_tensor(out_cache_loc)
-            or not out_cache_loc.is_cuda
-            or out_cache_loc.numel() == 0
-        ):
-            raise _unsupported("out_cache_loc must be non-empty CUDA tensor")
-        slots = out_cache_loc.long().flatten()
-        _check_plain_unpadded(batch, phase, slots)
-        plan = _build_plan(runner, batch, phase, slots)
-
         state = _state_for(runner)
         try:
-            if state.mirror is None:
-                state.mirror = AsyncKVHostPool(plan)
-            else:
-                state.mirror.begin_step(plan)
-        except BaseException:
-            _RUNNERS.pop(runner, None)
-            raise
+            phase = _phase(batch)
+            if phase is None:
+                return fn(*args, **kwargs)
 
-        mirror = state.mirror
-        forward_id = getattr(runner, "forward_pass_id", None)
-        if isinstance(forward_id, int) and not isinstance(forward_id, bool):
-            step = forward_id + 1
-        else:
-            state.fallback_step += 1
-            step = state.fallback_step
+            _check_parallel(runner, batch)
+            _check_no_capture(runner)
 
-        previous = getattr(batch, "kv_host_mirror", _MISSING)
-        completed = False
-        try:
-            batch.kv_host_mirror = mirror
-            output = fn(*args, **kwargs)
-            if getattr(output, "can_run_graph", False):
-                raise _unsupported("CUDA graph execution")
-            slack = mirror.finish()
-            completed = True
-        finally:
-            if previous is _MISSING:
-                try:
-                    delattr(batch, "kv_host_mirror")
-                except AttributeError:
-                    pass
-            else:
-                batch.kv_host_mirror = previous
-            if not completed:
-                _RUNNERS.pop(runner, None)
-
-        expected_layers = list(plan.keys())
-        if not expected_layers or set(slack) != set(expected_layers):
-            raise RuntimeError(
-                "kv_host_mirror missing slack coverage: "
-                f"expected {sorted(expected_layers)}, got {sorted(slack)}"
+            out_cache_loc = getattr(batch, "out_cache_loc", None)
+            if (
+                not torch.is_tensor(out_cache_loc)
+                or not out_cache_loc.is_cuda
+                or out_cache_loc.numel() == 0
+            ):
+                raise _unsupported("out_cache_loc must be non-empty CUDA tensor")
+            slots = out_cache_loc.long().flatten()
+            _check_plain_unpadded(batch, phase, slots)
+            request_id, req_pool_idx, generation, pool = _request_target(runner, batch)
+            plan = _build_plan(runner, batch, phase, slots)
+            mirror = _ensure_mirror(
+                state, request_id, req_pool_idx, generation, pool, plan
             )
 
-        verified = False
-        if phase not in state.verified_phases:
-            _verify_host_rows(mirror, plan)
-            state.verified_phases.add(phase)
-            verified = True
+            forward_id = getattr(runner, "forward_pass_id", None)
+            if isinstance(forward_id, int) and not isinstance(forward_id, bool):
+                step = forward_id + 1
+            else:
+                state.fallback_step += 1
+                step = state.fallback_step
 
-        hidden = all_layers_hidden(slack, expected_layers)
-        record = {
-            "rank": _dist_rank(),
-            "step": step,
-            "phase": phase,
-            "slack_ms": {str(layer): float(slack[layer]) for layer in expected_layers},
-            "hidden": bool(hidden),
-            "tokens": int(slots.numel()),
-            "bytes": _plan_bytes(plan),
-            "verified": bool(verified),
-        }
-        _log_jsonl(probe_dir, record)
-        return output
+            previous = getattr(batch, "kv_host_mirror", _MISSING)
+            try:
+                batch.kv_host_mirror = mirror
+                output = fn(*args, **kwargs)
+                if getattr(output, "can_run_graph", False):
+                    raise _unsupported("CUDA graph execution")
+                slack = mirror.finish()
+            finally:
+                if previous is _MISSING:
+                    try:
+                        delattr(batch, "kv_host_mirror")
+                    except AttributeError:
+                        pass
+                else:
+                    batch.kv_host_mirror = previous
+
+            expected_layers = list(plan.keys())
+            if not expected_layers or set(slack) != set(expected_layers):
+                raise RuntimeError(
+                    "kv_host_mirror missing slack coverage: "
+                    f"expected {sorted(expected_layers)}, got {sorted(slack)}"
+                )
+
+            has_index = _plan_has_index(plan)
+            verify_phase = phase not in state.verified_phases
+            verify_index = has_index and not state.index_verified
+            verified = False
+            if verify_phase or verify_index:
+                _verify_host_rows(mirror, plan)
+                state.verified_phases.add(phase)
+                if has_index:
+                    state.index_verified = True
+                verified = True
+
+            early_layers = _plan_early_layers(plan)
+            early_timing = mirror.compressed_timing_ms
+            hidden = all_layers_hidden(slack, expected_layers) and _early_hidden(
+                early_timing, early_layers
+            )
+            record = {
+                "rank": _dist_rank(),
+                "step": step,
+                "phase": phase,
+                "slack_ms": {
+                    str(layer): float(slack[layer]) for layer in expected_layers
+                },
+                "compressed_timing_ms": _early_record(early_timing, early_layers),
+                "hidden": bool(hidden),
+                "tokens": int(slots.numel()),
+                "bytes": _plan_bytes(plan),
+                "verified": bool(verified),
+            }
+            _log_jsonl(probe_dir, record)
+            return output
+        except BaseException as exc:
+            close_exc = _close_and_detach(state)
+            _RUNNERS.pop(runner, None)
+            if close_exc is not None:
+                try:
+                    exc.add_note(f"kv_host_mirror close failed: {close_exc}")
+                except AttributeError:
+                    pass
+            raise
 
     return wrapper

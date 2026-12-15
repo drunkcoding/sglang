@@ -1,0 +1,24 @@
+# Continuous batching admission replay
+
+Run from the repository root. The CPU checks use the local source tree and require the SRT test dependencies.
+
+```bash
+python3 benchmark/cb_admission/test_compare.py
+bash benchmark/cb_admission/cpu.sh
+```
+
+## GPU protocol
+
+Use a reserved four-GPU runner with Qwen4-35B-A3B BF16 and an SGLang-compatible environment. Set `CB_MODEL`, `CB_TOKENIZER` and `CB_REQUESTS` to absolute paths. The JSONL input needs a first row with `body.messages` rendering to 4096–7499 tokens. Use a new private results directory. The replay uses high reasoning effort and prompt slices, so it is an adapted functional workload. Keep token IDs and request files private.
+
+```bash
+benchmark/cb_admission/sequence.sh benchmark/cb_admission/launch.sh "$PWD/cb-results"
+```
+
+Each stage launches a fresh TP4 eager engine with deterministic greedy decoding parameters. A leaves both admission flags unset. B sets H and X to 512. The first two runs are independent Off controls. A B pilot checks cross-policy equality. On an exact token mismatch only, repeat the two controls and B pilot with SGLang deterministic inference enabled for all three. Stop if either comparison still fails. The first differing position is zero-based. Input or length mismatches are errors, never an excuse to change the reference.
+
+Each launch warms the entire six-request workload once and flushes the request cache before measurement. The anchor generates 544 tokens. Five short requests arrive after anchor output positions 4, 48 and 96, generating 24 tokens each. An arm fails if a short request waits until the anchor finishes. Only A1, B1, B2 and A2 contribute to the throughput comparison. Check the generated IDs against the selected control again before reporting a gain.
+
+Batch E2E runs from the first engine request submission to the last streamed output. Initialization, tokenization and warmup are excluded. For each policy divide 1,328 output tokens and 12 requests by the sum of its two E2E times. Report per-request E2E and TTFT as diagnostics. Any positive pooled output throughput change meets the directional performance criterion. A single ABBA cycle cannot establish statistical significance, production capacity or semantic quality.
+
+The CPU script replaces the development worktree's temporary runner. Tests in `test/registered/unit/managers/test_cb_compute_bound_admission.py` cover the constructor, resource cleanup and feasible-pack regressions. No checkout-specific source rewriting or remote credentials are needed.

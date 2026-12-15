@@ -123,8 +123,15 @@ def _load_expected_layers(model, model_dir):
             )
             expected = {index for index in range(count) if (index + 1) % interval == 0}
     else:
+        from sglang.srt.configs.deepseek_v41 import normalize_deepseek_v41_config
+
+        try:
+            normalized = normalize_deepseek_v41_config(config)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"invalid DeepSeek config {path}: {exc}") from exc
         count = _positive_int(
-            config.get("num_hidden_layers"), f"num_hidden_layers in {path}"
+            normalized.get("num_hidden_layers"),
+            f"DeepSeek num_hidden_layers in {path}",
         )
         expected = set(range(count))
     if not expected:
@@ -159,7 +166,7 @@ def _config(args):
         model_path=args.model_dir,
         tokenizer_path=args.tokenizer_dir,
         tp_size=_RANKS,
-        language_model_only=False if qwen else True,
+        language_model_only=True,
         context_length=8192,
         max_running_requests=8,
         mem_fraction_static=0.83,

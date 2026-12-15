@@ -132,12 +132,26 @@ python benchmark/kv_host_mirror/replay.py \
 
 `--model` is `qwen` or `deepseek` (or pass `KV_PROBE_DIR` instead of
 `--probe-dir`). The probe directory must be fresh (absent or empty) and is
-exported as `KV_PROBE_DIR` to the in-process engine. Qwen launches with
-`language_model_only=False` and explicit high reasoning effort
+exported as `KV_PROBE_DIR` to the in-process engine. Both models launch
+text-only with `language_model_only=True`, which requires an architecture on
+the language-model-only allowlist (`Qwen4ExpForConditionalGeneration` for Qwen,
+`DeepseekV4ForCausalLM` for DeepSeek) and keeps the existing restrictions:
+prefill/decode disaggregation is rejected for non-DeepSeek-V4.1 models, and
+`--encoder-only`, `--language-only`, `--enable-prefix-mm-cache`,
+`--enable-broadcast-mm-inputs-process` and `--mm-enable-dp-encoder` cannot be
+combined with it. Qwen adds explicit high reasoning effort
 (`reasoning_effort="high"`); DeepSeek encodes requests with
-`DeepSeekRecipe.from_hf_tokenizer("dsv41", tok).encode(..., thinking=False)`
-and `language_model_only=True`. Both use TP=8, eager mode (CUDA graphs and
-overlap scheduling disabled).
+`DeepSeekRecipe.from_hf_tokenizer("dsv41", tok).encode(..., thinking=False)`.
+Both use TP=8, eager mode (CUDA graphs and overlap scheduling disabled).
+
+The expected layer set is read independently from `config.json` in
+`--model-dir`: Qwen from `text_config.layer_types` (or
+`num_hidden_layers` with `full_attention_interval`), DeepSeek through
+`sglang.srt.configs.deepseek_v41.normalize_deepseek_v41_config`, so flat and
+nested `text_config` layouts resolve the same way, a top-level
+`num_hidden_layers` overrides the nested one, and the vision tower's
+`num_hidden_layers` is ignored. There is no default layer count: a missing,
+zero, negative or non-integer count, or a malformed config, fails the launch.
 
 The launcher fails unless the logs prove: all 8 ranks present, both `extend`
 and `decode` phases with a verified step per phase and rank, every expected

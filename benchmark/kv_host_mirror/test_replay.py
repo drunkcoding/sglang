@@ -159,6 +159,49 @@ def test_expected_layers_loaded_from_config(tmp_path):
         load("qwen", {"text_config": {"num_hidden_layers": 0}})
 
 
+def test_deepseek_expected_layers_follow_v41_normalization(tmp_path):
+    def load(config):
+        (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        return replay._load_expected_layers("deepseek", tmp_path)
+
+    # Flat config with an unrelated vision depth.
+    assert load(
+        {"num_hidden_layers": 3, "vision_config": {"num_hidden_layers": 9}}
+    ) == {0, 1, 2}
+    # Nested text_config wins over the vision tower.
+    assert load(
+        {
+            "text_config": {"num_hidden_layers": 4},
+            "vision_config": {"num_hidden_layers": 9},
+        }
+    ) == {0, 1, 2, 3}
+    # Top-level num_hidden_layers overrides the nested text_config value.
+    assert load(
+        {"text_config": {"num_hidden_layers": 4}, "num_hidden_layers": 2}
+    ) == {0, 1}
+
+    # No default count and no fallback to the vision tower.
+    for bad in (
+        {"model_type": "deepseek_v41"},
+        {"text_config": {}},
+        {"vision_config": {"num_hidden_layers": 9}},
+        {"num_hidden_layers": 0},
+        {
+            "text_config": {"num_hidden_layers": 0},
+            "vision_config": {"num_hidden_layers": 3},
+        },
+        {"num_hidden_layers": -1},
+        {"num_hidden_layers": "4"},
+        {"num_hidden_layers": True},
+        {"text_config": 4},
+    ):
+        with pytest.raises(RuntimeError):
+            load(bad)
+    (tmp_path / "config.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        replay._load_expected_layers("deepseek", tmp_path)
+
+
 def test_launch_flags():
     def args(model):
         return SimpleNamespace(
@@ -167,7 +210,7 @@ def test_launch_flags():
 
     qwen = replay._config(args("qwen"))
     assert qwen["tp_size"] == 8
-    assert qwen["language_model_only"] is False
+    assert qwen["language_model_only"] is True
     assert qwen["cuda_graph_backend_decode"] == "disabled"
     assert qwen["cuda_graph_backend_prefill"] == "disabled"
     assert qwen["disable_overlap_schedule"] is True

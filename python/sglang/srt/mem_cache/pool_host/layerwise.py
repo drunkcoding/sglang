@@ -141,7 +141,7 @@ def _device_row_view(source: torch.Tensor, where: str):
         )
     if source.data_ptr() % _ALIGNMENT != 0:
         raise ValueError(
-            f"{where}: source data_ptr is not 8-byte aligned " f"({source.data_ptr()})"
+            f"{where}: source data_ptr is not 8-byte aligned ({source.data_ptr()})"
         )
     view = source.detach().view(-1).view(torch.uint8).view(source.shape[0], row_bytes)
     if view.data_ptr() != source.data_ptr() or not view.is_contiguous():

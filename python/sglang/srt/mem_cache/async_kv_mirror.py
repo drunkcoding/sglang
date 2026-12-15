@@ -462,8 +462,7 @@ class AsyncKVHostPool:
         """
         with self._lock:
             return {
-                layer: dict(values)
-                for layer, values in self._compressed_timing.items()
+                layer: dict(values) for layer, values in self._compressed_timing.items()
             }
 
     def read(self, layer):

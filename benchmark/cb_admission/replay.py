@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import hashlib
 import json
-import os
 import time
 from pathlib import Path
 
@@ -149,15 +148,6 @@ async def replay(engine, data):
     )
 
 
-def configure_matmul(deterministic):
-    """Set before importing SGLang. The batch-invariant module reads these once."""
-    if deterministic:
-        # The SM120 TP4 BF16 replay failed in a DeepGEMM JIT for N=16.
-        # Keep the invariant Triton path for every matched deterministic arm.
-        os.environ["SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM"] = "0"
-        os.environ["SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_FALLBACK_VARIANT"] = "0"
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
@@ -189,7 +179,6 @@ def main():
     if args.stage == "check":
         model_check(args.model)
         return
-    configure_matmul(args.deterministic)
     import sglang as sgl
 
     if args.corpus or args.sample:
@@ -281,7 +270,7 @@ def main():
         result = once()
         result.update(
             stage=args.stage,
-            invariant_mm="triton" if args.deterministic else "default",
+            invariant_mm="runtime" if args.deterministic else "default",
             options=opts,
             warmup_s=warm["e2e_s"],
             warmup_hashes={k: v["output_hash"] for k, v in warm["requests"].items()},

@@ -134,6 +134,11 @@ def _parse_args(argv=None):
         action="store_true",
         help="Defer generated ID comparison in eventual ABBA. Keep full host byte and latency checks.",
     )
+    parser.add_argument(
+        "--greedy",
+        action="store_true",
+        help="Check paired output IDs under greedy sampling",
+    )
     parser.add_argument("--model-dir", required=True)
     parser.add_argument("--tokenizer-dir", required=True)
     parser.add_argument("--request-file", required=True)
@@ -150,6 +155,8 @@ def _parse_args(argv=None):
         help="Attention-DP groups over the selected TP cell (1, 2, 4 or 8).",
     )
     args = parser.parse_args(argv)
+    if args.greedy and (not args.paired or args.performance_only):
+        parser.error("--greedy requires paired output comparison")
     if args.performance_only and (
         not args.paired or args.layerwise or args.profile_decode
     ):
@@ -1024,6 +1031,15 @@ def _run_paired(
                 if a != b:
                     first = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
                     mismatches.append((left, right, group, first))
+        print(
+            "KV_OUTPUT_IDS",
+            "mismatch" if mismatches else "match",
+            "groups",
+            layout.groups,
+            "tokens",
+            lengths,
+            flush=True,
+        )
         if mismatches:
             raise RuntimeError(f"paired output token sequences differ: {mismatches}")
     if any(
@@ -1057,6 +1073,8 @@ def main(argv=None):
         "temperature": body["temperature"],
         "top_p": body["top_p"],
     }
+    if args.greedy:
+        sampling_params.update(temperature=0.0, top_k=1, top_p=1.0)
     engine = sgl.Engine(**_config(args))
     try:
         if args.paired:

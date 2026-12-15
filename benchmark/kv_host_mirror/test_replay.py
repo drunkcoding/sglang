@@ -1203,3 +1203,10 @@ def test_performance_only_defers_output_comparison_but_checks_decode(
             run()
     else:
         run()
+
+
+def test_greedy_requires_paired_id_comparison():
+    assert replay._parse_args(_CLI + ["--paired", "--greedy"]).greedy
+    for flags in (["--greedy"], ["--paired", "--greedy", "--performance-only"]):
+        with pytest.raises(SystemExit):
+            replay._parse_args(_CLI + flags)

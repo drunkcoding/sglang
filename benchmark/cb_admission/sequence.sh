@@ -14,7 +14,6 @@ check() {
 "$launcher" check
 "$launcher" off1
 "$launcher" off2
-flags=()
 ref=off1
 rc=0
 check repeat off1 off2 || rc=$?
@@ -25,15 +24,16 @@ fi
 if [[ $rc != 0 ]]; then
   # Only a token difference warrants the deterministic configuration.
   [[ $rc == 3 ]] || exit "$rc"
-  flags=(--deterministic)
   ref=det1
-  "$launcher" det1 "${flags[@]}"
-  "$launcher" det2 "${flags[@]}"
+  "$launcher" det1 --deterministic
+  "$launcher" det2 --deterministic
   check deterministic det1 det2
-  "$launcher" Bdet "${flags[@]}"
+  "$launcher" Bdet --deterministic
   check detparity det1 Bdet
 fi
 for stage in A1 B1 B2 A2; do
-  "$launcher" "$stage" "${flags[@]}"
+  args=("$stage")
+  if [[ $ref == det1 ]]; then args+=(--deterministic); fi
+  "$launcher" "${args[@]}"
 done
 check abba "$ref" A1 B1 B2 A2

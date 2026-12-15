@@ -115,6 +115,11 @@ def _parse_args(argv=None):
         help="Time the same model without KV publication",
     )
     parser.add_argument("--paired", action="store_true", help="Run a warm ABBA pair")
+    parser.add_argument(
+        "--profile-decode",
+        action="store_true",
+        help="Run an extra instrumented mirror request after Qwen4 ABBA",
+    )
     parser.add_argument("--model-dir", required=True)
     parser.add_argument("--tokenizer-dir", required=True)
     parser.add_argument("--request-file", required=True)
@@ -131,6 +136,8 @@ def _parse_args(argv=None):
         help="Attention-DP groups over the selected TP cell (1, 2, 4 or 8).",
     )
     args = parser.parse_args(argv)
+    if args.profile_decode and not args.paired:
+        parser.error("--profile-decode requires --paired")
     if args.paired and (args.control or args.model != "qwen"):
         parser.error("--paired requires Qwen4 and cannot be combined with --control")
     _layout_from_args(args)
@@ -779,11 +786,103 @@ def _paired_metrics(arms, layout):
     }
 
 
-def _run_paired(engine, probe_dir, layout, input_ids, params, layers):
+def _decode_diagnostics(arms, outputs, layer_count):
+    """Compare equal input prefixes and keep the extra timed arm out of ABBA.
+
+    Output i is consumed on decode step i+1. Once any group differs, all
+    ranks may see different MoE routing, so truncate every group together.
+    This diagnostic never changes the full-sequence acceptance criteria.
+    """
+    order = ("a1", "b1", "b2", "a2")
+    common = min(len(row) - 1 for row in outputs["a1"])
+    for arm in order[1:]:
+        for ref, trial in zip(outputs["a1"], outputs[arm]):
+            common = min(
+                common,
+                next((i for i, (a, b) in enumerate(zip(ref, trial)) if a != b), common),
+            )
+
+    def medians(name, limit):
+        by_rank = {}
+        for row in sorted(arms[name], key=lambda r: r["step"]):
+            if row["phase"] == "decode":
+                by_rank.setdefault(row["rank"], []).append(row)
+        return statistics.median(
+            r["wall_ms"] for rows in by_rank.values() for r in rows[:limit]
+        )
+
+    profile = []
+    for row in arms["profile"]:
+        if row["phase"] != "decode":
+            continue
+        count_keys = ("publish_count", "end_count", "early_count", "fused_count")
+        t = row["profile_ms"]
+        if any(type(t[k]) is not int for k in count_keys):
+            raise RuntimeError("invalid profile count")
+        if (
+            t["publish_count"] != layer_count
+            or t["end_count"] != layer_count
+            or t["early_count"] != len(row["compressed_timing_ms"])
+            or not 0 <= t["fused_count"] <= layer_count
+        ):
+            raise RuntimeError("incomplete profile coverage")
+        if any(not math.isfinite(v) or v < 0 for v in t.values()):
+            raise RuntimeError("invalid profile measurement")
+        profile.append(t)
+    if not profile:
+        raise RuntimeError("missing decode profile")
+    # The per-call intervals are nested. Subtract them per step before
+    # aggregating. finish includes the wait for outstanding model work.
+    values = []
+    for t in profile:
+        hooks = t["publish"] + t["early"] + t["end"]
+        values.append(
+            dict(
+                plan=t["plan"],
+                owner=t["owner"],
+                hooks=hooks,
+                event_and_guard=hooks - t["enqueue"],
+                enqueue_other=t["enqueue"] - t["fused"],
+                fused=t["fused"],
+                finish_wait=t["finish"],
+                ready_to_copy_max=t["ready_to_copy_max"],
+                fused_count=t["fused_count"],
+            )
+        )
+    if any(v["event_and_guard"] < 0 or v["enqueue_other"] < 0 for v in values):
+        raise RuntimeError("invalid nested profile intervals")
+    return dict(
+        common_decode_steps=common,
+        wall_abba_ms=[medians(a, None) for a in order],
+        common_wall_abba_ms=[medians(a, common) for a in order] if common else [],
+        profile_medians={
+            key: statistics.median(v[key] for v in values) for key in values[0]
+        },
+        by_boundary={
+            label: statistics.median(group)
+            for boundary, label in ((False, "ordinary"), (True, "compressed"))
+            if (
+                group := [
+                    v["hooks"]
+                    for v, t in zip(values, profile)
+                    if bool(t["early_count"]) == boundary
+                ]
+            )
+        },
+        profile_steps=len(values),
+    )
+
+
+def _run_paired(
+    engine, probe_dir, layout, input_ids, params, layers, *, profile_decode=False
+):
     arms = {}
     outputs = {}
     params = dict(params, sampling_seed=42)
-    for arm in ("warmup", "a1", "b1", "b2", "a2"):
+    sequence = ("warmup", "a1", "b1", "b2", "a2")
+    if profile_decode:
+        sequence += ("profile",)
+    for arm in sequence:
         if arm != "warmup" and not engine.flush_cache().success:
             raise RuntimeError("cache flush failed between paired requests")
         requests = _probe_requests(input_ids, params, layout.groups)
@@ -804,9 +903,17 @@ def _run_paired(engine, probe_dir, layout, input_ids, params, layers):
             row["rid"] = rid
         arms[arm] = rows
 
-    # Keep all arms for diagnosis even if a layer missed its deadline.
+    # Save diagnostics even if a later check rejects a deadline or output.
+    # Only a successful process exit qualifies the measured arms.
+    if profile_decode:
+        diagnostics = _decode_diagnostics(arms, outputs, len(layers))
+        (probe_dir / "diagnostics.json").write_text(
+            json.dumps(diagnostics, allow_nan=False)
+        )
     for arm in ("warmup", "b1", "b2"):
         _validate(arms[arm], layers, len(input_ids), lengths, layout=layout)
+    if profile_decode:
+        _validate(arms["profile"], layers, len(input_ids), lengths, layout=layout)
     metrics = _paired_metrics(arms, layout)
     for (phase, metric), (base, mirror) in metrics.items():
         print("KV_PAIR", phase, metric, base, mirror, flush=True)
@@ -831,6 +938,7 @@ def main(argv=None):
     os.environ["KV_PROBE_DIR"] = str(probe_dir)
     os.environ["KV_PROBE_CONTROL"] = "1" if args.control else "0"
     os.environ["KV_PROBE_PAIRED"] = "1" if args.paired else "0"
+    os.environ["KV_PROBE_PROFILE"] = "1" if args.profile_decode else "0"
     body = _load_body(args.request_file)
     expected_layers = _load_expected_layers(args.model, args.model_dir)
 
@@ -848,7 +956,13 @@ def main(argv=None):
     try:
         if args.paired:
             return _run_paired(
-                engine, probe_dir, layout, input_ids, sampling_params, expected_layers
+                engine,
+                probe_dir,
+                layout,
+                input_ids,
+                sampling_params,
+                expected_layers,
+                profile_decode=args.profile_decode,
             )
         requests = _probe_requests(input_ids, sampling_params, layout.groups)
         results = _run_requests(engine, requests)

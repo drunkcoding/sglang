@@ -1034,3 +1034,43 @@ def test_paired_replay_flushes_and_gates_wall_time(
         "flush",
         "a2",
     ]
+
+
+def test_profile_separates_nested_times_and_common_prefix():
+    outputs = {arm: [[1, 2, 3], [1, 2, 3]] for arm in ("a1", "a2", "b1", "b2")}
+    arms = {
+        arm: [
+            dict(phase="decode", rank=r, step=s, wall_ms=10 * s)
+            for r in (0, 1)
+            for s in (2, 1)
+        ]
+        for arm in outputs
+    }
+    t = dict(
+        plan=0.2,
+        owner=0.4,
+        publish=1,
+        end=0.5,
+        early=0,
+        enqueue=0.75,
+        fused=0.25,
+        finish=0.2,
+        ready_to_copy_max=0.5,
+    )
+    t.update(publish_count=2, end_count=2, early_count=0, fused_count=2)
+    arms["profile"] = [dict(phase="decode", profile_ms=t, compressed_timing_ms={})]
+    outputs["a2"][1][1] = 4
+    d = replay._decode_diagnostics(arms, outputs, 2)
+    assert d["common_decode_steps"] == 1
+    assert d["common_wall_abba_ms"] == [10] * 4
+    assert d["wall_abba_ms"] == [15] * 4
+    assert d["profile_medians"]["enqueue_other"] == 0.5
+    assert d["profile_medians"]["event_and_guard"] == 0.75
+    outputs["b1"][0][0] = 5
+    assert not replay._decode_diagnostics(arms, outputs, 2)["common_wall_abba_ms"]
+    t["fused"] = 1
+    with pytest.raises(RuntimeError, match="nested"):
+        replay._decode_diagnostics(arms, outputs, 2)
+    t["end_count"] = 1
+    with pytest.raises(RuntimeError, match="coverage"):
+        replay._decode_diagnostics(arms, outputs, 2)

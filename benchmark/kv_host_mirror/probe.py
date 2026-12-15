@@ -156,7 +156,9 @@ def _close_and_detach(state):
     return close_exc
 
 
-def _ensure_mirror(state, request_id, req_pool_idx, generation, pool, plan):
+def _ensure_mirror(
+    state, request_id, req_pool_idx, generation, pool, plan, *, profile=False
+):
     if state.mirror is not None and not _binding_is_active(state):
         if state.request_id == request_id:
             raise _unsupported("mirror was released before the request ended")
@@ -170,7 +172,8 @@ def _ensure_mirror(state, request_id, req_pool_idx, generation, pool, plan):
             raise _unsupported(
                 f"conflicting kv_host_mirror owner on req row {req_pool_idx}"
             )
-        mirror = AsyncKVHostPool(plan, req_pool_idx=req_pool_idx)
+        mirror_cls = _ProfileKVHostPool if profile else AsyncKVHostPool
+        mirror = mirror_cls(plan, req_pool_idx=req_pool_idx)
         binding = _MirrorBinding(mirror, req_pool_idx, generation, request_id)
         bindings[req_pool_idx] = binding
         state.mirror = mirror
@@ -575,6 +578,216 @@ def _log_jsonl(probe_dir: str, record: dict) -> None:
         handle.write(json.dumps(record, sort_keys=True) + "\n")
 
 
+_PROFILE_MS_KEYS = (
+    "plan",
+    "owner",
+    "early",
+    "publish",
+    "end",
+    "enqueue",
+    "fused",
+    "finish",
+    "ready_to_copy_max",
+)
+_PROFILE_COUNT_KEYS = (
+    "publish_count",
+    "end_count",
+    "early_count",
+    "fused_count",
+)
+_PAIRED_ARMS = ("warmup", "a1", "b1", "b2", "a2")
+_PROFILE_ARM = "profile"
+_NS_PER_MS = 1_000_000.0
+
+
+def _ms_from_ns(elapsed_ns) -> float:
+    value = max(0, int(elapsed_ns))
+    return value / _NS_PER_MS
+
+
+def _nonnegative_ms(value) -> float:
+    if not math.isfinite(value) or value < 0:
+        raise RuntimeError("invalid profile timing")
+    return float(value)
+
+
+class _ProfileTimers:
+    """Per-step ``perf_counter_ns`` accumulators for the profile arm only."""
+
+    __slots__ = (
+        "plan_ns",
+        "early_ns",
+        "publish_ns",
+        "end_ns",
+        "enqueue_ns",
+        "fused_ns",
+        "publish_count",
+        "end_count",
+        "early_count",
+        "fused_count",
+    )
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.plan_ns = 0
+        self.early_ns = 0
+        self.publish_ns = 0
+        self.end_ns = 0
+        self.enqueue_ns = 0
+        self.fused_ns = 0
+        self.publish_count = 0
+        self.end_count = 0
+        self.early_count = 0
+        self.fused_count = 0
+
+    def set_plan(self, elapsed_ns):
+        self.plan_ns = max(0, int(elapsed_ns))
+
+    def add_early(self, elapsed_ns):
+        self.early_ns += max(0, int(elapsed_ns))
+        self.early_count += 1
+
+    def add_publish(self, elapsed_ns):
+        self.publish_ns += max(0, int(elapsed_ns))
+        self.publish_count += 1
+
+    def add_end(self, elapsed_ns):
+        self.end_ns += max(0, int(elapsed_ns))
+        self.end_count += 1
+
+    def add_enqueue(self, elapsed_ns):
+        self.enqueue_ns += max(0, int(elapsed_ns))
+
+    def add_fused(self, elapsed_ns):
+        self.fused_ns += max(0, int(elapsed_ns))
+        self.fused_count += 1
+
+
+def _timed_fused(prepared, profile):
+    """Time a prebound fused launch without capturing the pool in a cycle."""
+
+    def timed():
+        start = time.perf_counter_ns()
+        try:
+            return prepared()
+        finally:
+            profile.add_fused(time.perf_counter_ns() - start)
+
+    return timed
+
+
+def _wrap_prebound_fused(prebound, profile):
+    wrapped = {}
+    for layer, (prepared, record_tensors) in prebound.items():
+        wrapped[layer] = (_timed_fused(prepared, profile), record_tensors)
+    return wrapped
+
+
+def _profile_record(profile, *, setup_ms, finish_ns, ready_to_copy_max_ms) -> dict:
+    plan_ms = _ms_from_ns(profile.plan_ns)
+    return {
+        "profile_ms": {
+            "plan": plan_ms,
+            "owner": max(0.0, _nonnegative_ms(setup_ms) - plan_ms),
+            "early": _ms_from_ns(profile.early_ns),
+            "publish": _ms_from_ns(profile.publish_ns),
+            "end": _ms_from_ns(profile.end_ns),
+            "enqueue": _ms_from_ns(profile.enqueue_ns),
+            "fused": _ms_from_ns(profile.fused_ns),
+            "finish": _ms_from_ns(finish_ns),
+            "ready_to_copy_max": _nonnegative_ms(ready_to_copy_max_ms),
+            "publish_count": int(profile.publish_count),
+            "end_count": int(profile.end_count),
+            "early_count": int(profile.early_count),
+            "fused_count": int(profile.fused_count),
+        }
+    }
+
+
+def _paired_arm(request_id, *, profile_enabled):
+    arm, sep, _ = str(request_id).partition("/")
+    accepted = _PAIRED_ARMS + ((_PROFILE_ARM,) if profile_enabled else ())
+    if not sep or arm not in accepted:
+        raise _unsupported("invalid paired replay request")
+    return arm
+
+
+def _paired_request_context(request_id, *, paired, profile_env):
+    if not paired:
+        return None, False
+    profile_enabled = profile_env == "1"
+    arm = _paired_arm(request_id, profile_enabled=profile_enabled)
+    return arm, profile_enabled and arm == _PROFILE_ARM
+
+
+class _ProfileKVHostPool(AsyncKVHostPool):
+    """Benchmark-only timing subclass created solely for the profile arm."""
+
+    def __init__(self, *args, **kwargs):
+        self._profile = _ProfileTimers()
+        super().__init__(*args, **kwargs)
+
+    def _apply_plan(self, parsed, bindings=None):
+        super()._apply_plan(parsed, bindings)
+        self._prebound_fused_kv = _wrap_prebound_fused(
+            self._prebound_fused_kv, self._profile
+        )
+
+    def begin_step(self, plan, bindings=None):
+        self._profile.reset()
+        return super().begin_step(plan, bindings)
+
+    def publish(self, layer):
+        start = time.perf_counter_ns()
+        try:
+            return super().publish(layer)
+        finally:
+            self._profile.add_publish(time.perf_counter_ns() - start)
+
+    def publish_compressed_k(self, layer):
+        start = time.perf_counter_ns()
+        try:
+            return super().publish_compressed_k(layer)
+        finally:
+            self._profile.add_early(time.perf_counter_ns() - start)
+
+    def mark_layer_end(self, layer):
+        start = time.perf_counter_ns()
+        try:
+            return super().mark_layer_end(layer)
+        finally:
+            self._profile.add_end(time.perf_counter_ns() - start)
+
+    def _enqueue_copy(self, layer, components):
+        start = time.perf_counter_ns()
+        try:
+            return super()._enqueue_copy(layer, components)
+        finally:
+            self._profile.add_enqueue(time.perf_counter_ns() - start)
+
+    def set_profile_plan_ns(self, elapsed_ns):
+        self._profile.set_plan(elapsed_ns)
+
+    def profile_ready_to_copy_max_ms(self):
+        with self._lock:
+            return max(
+                _nonnegative_ms(
+                    self._start_events[layer].elapsed_time(self._copy_events[layer])
+                )
+                for layer in self._layers
+            )
+
+    def profile_record(self, *, setup_ms, finish_ns, ready_to_copy_max_ms):
+        return _profile_record(
+            self._profile,
+            setup_ms=setup_ms,
+            finish_ns=finish_ns,
+            ready_to_copy_max_ms=ready_to_copy_max_ms,
+        )
+
+
 def observe_forward(fn):
     """Benchmark-only decorator for an isolated ``ModelRunner.forward``."""
 
@@ -618,10 +831,13 @@ def observe_forward(fn):
             start = torch.cuda.Event(enable_timing=True)
             end = torch.cuda.Event(enable_timing=True)
             control = os.environ.get("KV_PROBE_CONTROL") == "1"
+            arm, profiling = None, False
             if os.environ.get("KV_PROBE_PAIRED") == "1":
-                arm, sep, _ = str(request_id).partition("/")
-                if not sep or arm not in ("warmup", "a1", "b1", "b2", "a2"):
-                    raise _unsupported("invalid paired replay request")
+                arm, profiling = _paired_request_context(
+                    request_id,
+                    paired=True,
+                    profile_env=os.environ.get("KV_PROBE_PROFILE"),
+                )
                 probe_dir = os.path.join(probe_dir, arm)
                 control = arm.startswith("a")
 
@@ -649,13 +865,29 @@ def observe_forward(fn):
                 )
                 return output
 
-            plan = _build_plan(runner, batch, phase, slots)
+            if profiling:
+                plan_start = time.perf_counter_ns()
+                plan = _build_plan(runner, batch, phase, slots)
+                plan_ns = time.perf_counter_ns() - plan_start
+            else:
+                plan = _build_plan(runner, batch, phase, slots)
+                plan_ns = 0
             mirror = _ensure_mirror(
-                state, request_id, req_pool_idx, generation, pool, plan
+                state,
+                request_id,
+                req_pool_idx,
+                generation,
+                pool,
+                plan,
+                profile=profiling,
             )
 
             setup_ms = (time.perf_counter() - wall_start) * 1000
+            if profiling:
+                mirror.set_profile_plan_ns(plan_ns)
+
             previous = getattr(batch, "kv_host_mirror", _MISSING)
+            finish_ns = 0
             try:
                 batch.kv_host_mirror = mirror
                 start.record()
@@ -663,7 +895,12 @@ def observe_forward(fn):
                 end.record()
                 if getattr(output, "can_run_graph", False):
                     raise _unsupported("CUDA graph execution")
-                slack = mirror.finish()
+                if profiling:
+                    finish_start = time.perf_counter_ns()
+                    slack = mirror.finish()
+                    finish_ns = time.perf_counter_ns() - finish_start
+                else:
+                    slack = mirror.finish()
                 end.synchronize()
                 wall_ms = (time.perf_counter() - wall_start) * 1000
             finally:
@@ -721,6 +958,14 @@ def observe_forward(fn):
                 "bytes": _plan_bytes(plan),
                 "verified": bool(verified),
             }
+            if profiling:
+                record.update(
+                    mirror.profile_record(
+                        setup_ms=setup_ms,
+                        finish_ns=finish_ns,
+                        ready_to_copy_max_ms=mirror.profile_ready_to_copy_max_ms(),
+                    )
+                )
             _log_jsonl(probe_dir, record)
             return output
         except BaseException as exc:

@@ -113,6 +113,50 @@ def test_fused_kv_prepare(requests, width, dtype, padding, packed_dtype):
     verify()
 
 
+@pytest.mark.parametrize("heads", [4, 8])
+def test_direct_decode_paged_tail(heads):
+    if torch.cuda.get_device_capability() != (12, 0):
+        pytest.skip("Direct QSA decode targets SM120")
+
+    from sglang.kernels.ops.attention.qsa_decode import direct_decode
+
+    torch.manual_seed(42)
+    lengths = [1, 2, 3, 4, 65, 2048, 2051, 4099, 1]
+    rows = len(lengths)
+    with torch.device("cuda"):
+        lens = torch.tensor(lengths, dtype=torch.int32)
+        req = torch.randperm(rows, dtype=torch.int32)
+        mapping = (torch.randperm(rows * 4160) + 1).view(rows, 4160)
+        loc = mapping[req, lens - 1]
+        loc[-1] = 0
+        idx = torch.full((rows, 512), -1, dtype=torch.int32)
+        q = torch.randn(rows, heads, 256, dtype=torch.bfloat16)
+        k, v = torch.randn(2, rows, 1, 256, dtype=q.dtype).unbind()
+        kc, vc = torch.randn(2, mapping.numel() + 1, 1, 256, dtype=q.dtype).unbind()
+        expected = torch.zeros_like(q, dtype=torch.float32)
+        for row, length in enumerate(lengths[:-1]):
+            blocks = torch.randperm(length // 4)[:512]
+            idx[row, : blocks.numel()] = blocks.int()
+            selected = (blocks[:, None] * 4 + torch.arange(4)).flatten()
+            tail = torch.arange(length - length % 4, length)
+            slots = mapping[req[row], torch.cat((selected, tail))]
+            keys, values = kc[slots, 0].float(), vc[slots, 0].float()
+            keys[slots == loc[row]] = k[row].float()
+            values[slots == loc[row]] = v[row].float()
+            scores = q[row].float() @ keys.T / 16
+            expected[row] = scores.softmax(-1) @ values
+
+        sentinel = kc[0].clone(), vc[0].clone()
+        out = direct_decode(
+            q, kc, vc, k, v, loc, mapping, req, idx, lens, lens - 1, 1 / 16
+        )
+        for cache, new, old in zip((kc, vc), (k, v), sentinel):
+            assert torch.equal(cache[0], old)
+            assert torch.equal(cache[loc[:-1]], new[:-1])
+        assert torch.count_nonzero(out[-1]) == 0
+        torch.testing.assert_close(out.float(), expected, atol=0.02, rtol=0.006)
+
+
 @pytest.mark.parametrize("width", [1, 4])
 def test_qsa_pool_routes_to_fused_prepare(monkeypatch, width):
     from types import SimpleNamespace

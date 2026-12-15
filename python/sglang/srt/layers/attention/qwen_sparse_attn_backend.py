@@ -16,6 +16,7 @@ import msgspec
 import torch
 import torch.nn.functional as F
 
+from sglang.srt.environ import envs
 from sglang.srt.layers.attention.base_attn_backend import AttentionBackend
 from sglang.srt.layers.attention.kv_shard_hooks import (
     get_kv_shard_pool,
@@ -293,6 +294,7 @@ class QwenSparseAttnBackend(AttentionBackend):
     def __init__(self, runner=None) -> None:
         self.runner = runner
         self.token_to_kv_pool = getattr(runner, "token_to_kv_pool", None)
+        self._direct_decode = envs.SGLANG_ENABLE_QSA_DIRECT_DECODE.get() and is_sm120()
         self._fused_kv_pool_eligible = self._supports_fused_kv_pool(
             self.token_to_kv_pool
         )
@@ -1573,6 +1575,51 @@ class QwenSparseAttnBackend(AttentionBackend):
         metadata = self._resolve_metadata(forward_batch)
         if metadata.sequence_lengths.numel() != rows:
             return None
+        if (
+            self._direct_decode
+            and mode.is_decode()
+            and rows >= 128
+            and kc.dtype == torch.bfloat16
+            and kc.shape[1] == 1
+            and layer.tp_q_head_num in (4, 8)
+            and layer.head_dim == 256
+            and self.compress_ratio == 4
+            and self._uses_block_indices(indices)
+            and indices.shape == (rows, 512)
+            and metadata.indexer_metadata is not None
+        ):
+            from sglang.kernels.ops.attention.qsa_decode import direct_decode
+
+            req = metadata.row_req_pool_indices
+            if req is None:
+                req = forward_batch.req_pool_indices
+            positions = metadata.indexer_metadata.decode_logical_positions
+            mapping = self.req_to_token_pool.req_to_token
+            query = q.reshape(rows, layer.tp_q_head_num, 256)
+            if (
+                positions is not None
+                and positions.numel() == rows
+                and req.numel() == rows
+                and req.is_contiguous()
+                and positions.is_contiguous()
+                and metadata.sequence_lengths.is_contiguous()
+                and mapping.stride(1) == 1
+                and query.stride()[1:] == (256, 1)
+            ):
+                return direct_decode(
+                    query,
+                    kc,
+                    vc,
+                    k,
+                    v,
+                    loc,
+                    mapping,
+                    req,
+                    indices.to(torch.int32).contiguous(),
+                    metadata.sequence_lengths,
+                    positions,
+                    layer.scaling,
+                ).reshape(rows, -1)
         return self._forward_trtllm_sparse(
             q.reshape(rows, layer.tp_q_head_num, layer.head_dim),
             kc,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 from typing import Optional
@@ -959,6 +960,60 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
         )
 
 
+def _noop_backup_kv_rows_per_layer():
+    return None
+
+
+def prepare_backup_kv_rows_per_layer(
+    pool_k,
+    layer_k,
+    source_k,
+    pool_v,
+    layer_v,
+    source_v,
+    host_rows,
+    device_rows,
+):
+    """Validate a K/V row backup pair and bind one fused native launch.
+
+    Returns a zero-argument callable issuing the validated fused launch, or
+    ``None`` when the fused op is unavailable, a pool is not a plain native
+    ``DeepSeekV4PagedHostPool``, or the row widths differ.  Callers that keep
+    the arguments unchanged across timed layers can bind the callable once
+    instead of re-validating on every publication.
+    """
+    if not _fused_kv_backup_available or transfer_kv_per_layer is None:
+        return None
+    if (
+        type(pool_k) is not DeepSeekV4PagedHostPool
+        or type(pool_v) is not DeepSeekV4PagedHostPool
+    ):
+        return None
+    item_bytes = pool_k.item_bytes
+    if item_bytes != pool_v.item_bytes:
+        return None
+    device_k, host_k = pool_k._validate_backup_rows_per_layer(
+        host_rows, device_rows, layer_k, source=source_k
+    )
+    device_v, host_v = pool_v._validate_backup_rows_per_layer(
+        host_rows, device_rows, layer_v, source=source_v
+    )
+    if device_k.shape[1] != device_v.shape[1] or host_k.shape[1] != host_v.shape[1]:
+        return None
+    if host_rows.numel() == 0:
+        return _noop_backup_kv_rows_per_layer
+    return functools.partial(
+        transfer_kv_per_layer,
+        src_k=device_k,
+        dst_k=host_k,
+        src_v=device_v,
+        dst_v=host_v,
+        src_indices=device_rows,
+        dst_indices=host_rows,
+        item_size=item_bytes,
+    )
+
+
 def backup_kv_rows_per_layer(
     pool_k,
     layer_k,
@@ -980,35 +1035,19 @@ def backup_kv_rows_per_layer(
     is not a plain native ``DeepSeekV4PagedHostPool``, or the row widths
     differ; the caller then keeps the unchanged per-component fallback.
     """
-    if not _fused_kv_backup_available or transfer_kv_per_layer is None:
-        return False
-    if (
-        type(pool_k) is not DeepSeekV4PagedHostPool
-        or type(pool_v) is not DeepSeekV4PagedHostPool
-    ):
-        return False
-    item_bytes = pool_k.item_bytes
-    if item_bytes != pool_v.item_bytes:
-        return False
-    device_k, host_k = pool_k._validate_backup_rows_per_layer(
-        host_rows, device_rows, layer_k, source=source_k
+    prepared = prepare_backup_kv_rows_per_layer(
+        pool_k,
+        layer_k,
+        source_k,
+        pool_v,
+        layer_v,
+        source_v,
+        host_rows,
+        device_rows,
     )
-    device_v, host_v = pool_v._validate_backup_rows_per_layer(
-        host_rows, device_rows, layer_v, source=source_v
-    )
-    if device_k.shape[1] != device_v.shape[1] or host_k.shape[1] != host_v.shape[1]:
+    if prepared is None:
         return False
-    if host_rows.numel() == 0:
-        return True
-    transfer_kv_per_layer(
-        src_k=device_k,
-        dst_k=host_k,
-        src_v=device_v,
-        dst_v=host_v,
-        src_indices=device_rows,
-        dst_indices=host_rows,
-        item_size=item_bytes,
-    )
+    prepared()
     return True
 
 

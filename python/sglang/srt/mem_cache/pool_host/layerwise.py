@@ -596,8 +596,21 @@ class LayerwiseHostOwner:
                 selection = selections[(layer, comp)]
                 self._check_source_rows(layer, comp, src, selection)
                 where = f"layer {layer} component {comp}"
-                row_view, row_bytes = _device_row_view(src, where)
-                layout_sig = _layout_signature(src, row_bytes)
+                # Reuse the previous zero-copy byte view only while both its
+                # storage and the complete source layout are unchanged.
+                prior = self._active.get((layer, comp))
+                cached_view = prior.get("row_view") if prior else None
+                if (
+                    cached_view is not None
+                    and src.data_ptr() == cached_view.data_ptr()
+                    and _layout_signature(src, prior["row_bytes"]) == prior["layout"]
+                ):
+                    row_view = cached_view
+                    row_bytes = prior["row_bytes"]
+                    layout_sig = prior["layout"]
+                else:
+                    row_view, row_bytes = _device_row_view(src, where)
+                    layout_sig = _layout_signature(src, row_bytes)
                 item = {
                     "layer": layer,
                     "comp": comp,
@@ -664,9 +677,15 @@ class LayerwiseHostOwner:
         # Precompute every pool's unseen device rows and validate capacity
         # before any native allocation so a rejection leaves the pools clean.
         pool_new_rows = {}
+        checked_selections = set()
         for item in entries:
             layer, comp = item["layer"], item["comp"]
             pool, _host_layer = active[(layer, comp)]
+            # Layers of a native pool often share the entire prompt selection.
+            selection_key = (id(pool), id(item["selection"]))
+            if selection_key in checked_selections:
+                continue
+            checked_selections.add(selection_key)
             state = self._state_for(pool)
             new_rows = pool_new_rows.setdefault(id(pool), [])
             seen = state.host_for_row
@@ -760,6 +779,7 @@ class LayerwiseHostOwner:
                 "host_layer": host_layer,
                 "layout": item["layout"],
                 "row_bytes": item["row_bytes"],
+                "row_view": action.source_override,
             }
         return actions
 

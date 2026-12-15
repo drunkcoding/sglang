@@ -34,6 +34,7 @@ import torch
 from sglang.srt.mem_cache.memory_pool_host import (
     DeepSeekV4PagedHostPool,
     backup_kv_rows_per_layer,
+    prepare_backup_kv_rows_per_layer,
 )
 from sglang.srt.mem_cache.pool_host.layerwise import LayerwiseHostOwner
 
@@ -137,6 +138,7 @@ class AsyncKVHostPool:
         self._device, self._copy_stream = None, None
         self._layers, self._layer_set = [], set()
         self._actions, self._sources, self._indices = {}, {}, {}
+        self._prebound_fused_kv = {}
         self._status, self._producer_streams = {}, {}
         self._start_events, self._end_events, self._copy_events = {}, {}, {}
         self._early_layers = set()
@@ -221,7 +223,33 @@ class AsyncKVHostPool:
                 for layer in self._layers
             }
 
+        # Factory-mode single-row K/V pairs keep immutable row transfer
+        # arguments for the whole step: validate once in _apply_plan, then
+        # launch the already-bound native fused copy without re-checking in
+        # the timed publish path.  Explicit and general plans stay on the
+        # unchanged per-publication path.
+        prebound = {}
+        for layer in self._layers:
+            pair = self._fused_kv_action_pair_from(actions, layer, ["k", "v"])
+            if pair is None:
+                continue
+            action_k, action_v = pair
+            if action_k.source_override is None or action_v.source_override is None:
+                continue
+            prepared = prepare_backup_kv_rows_per_layer(
+                action_k.pool,
+                action_k.host_layer,
+                action_k.source_override,
+                action_v.pool,
+                action_v.host_layer,
+                action_v.source_override,
+                action_k.host_rows,
+                action_k.device_rows,
+            )
+            if prepared is not None:
+                prebound[layer] = prepared
         self._actions = actions
+        self._prebound_fused_kv = prebound
         self._sources, self._indices = sources, indices
         self._status = {layer: "pending" for layer in self._layers}
         self._producer_streams = {layer: None for layer in self._layers}
@@ -292,12 +320,16 @@ class AsyncKVHostPool:
         equal row widths.  Anything else (including longer extend mappings)
         takes the unchanged per-component path.
         """
+        return self._fused_kv_action_pair_from(self._actions, layer, components)
+
+    @staticmethod
+    def _fused_kv_action_pair_from(all_actions, layer, components):
         if len(components) != 2:
             return None
         comp_a, comp_b = components
         if not ((comp_a == "k" and comp_b == "v") or (comp_a == "v" and comp_b == "k")):
             return None
-        actions = self._actions.get(layer)
+        actions = all_actions.get(layer)
         if not actions or "k" not in actions or "v" not in actions:
             return None
         action_k = actions["k"]
@@ -329,6 +361,13 @@ class AsyncKVHostPool:
                 action.source.record_stream(self._copy_stream)
                 if action.source_override is not None:
                     action.source_override.record_stream(self._copy_stream)
+            if (
+                len(components) == 2
+                and set(components) == {"k", "v"}
+                and layer in self._prebound_fused_kv
+            ):
+                self._prebound_fused_kv[layer]()
+                return
             fused = self._fused_kv_action_pair(layer, components)
             if fused is not None:
                 action_k, action_v = fused
@@ -575,6 +614,7 @@ class AsyncKVHostPool:
                 raise
             self._sources.clear()
             self._indices.clear()
+            self._prebound_fused_kv.clear()
             self._actions.clear()
             self._status.clear()
             self._producer_streams.clear()

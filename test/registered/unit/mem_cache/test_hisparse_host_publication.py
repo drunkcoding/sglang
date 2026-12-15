@@ -555,6 +555,59 @@ class TestFusedKVBackupCuda(CustomTestCase):
             torch.testing.assert_close(outputs["k"], src_k.index_select(0, idx_k).cpu())
             torch.testing.assert_close(outputs["v"], src_v.index_select(0, idx_v).cpu())
 
+    def test_factory_single_row_pair_prebinds_fused_launch_across_begin_step(self):
+        src_k, src_v = self._sources()
+        calls = []
+        real_kv = memory_pool_host.transfer_kv_per_layer
+        real_mla = memory_pool_host.transfer_kv_per_layer_mla
+
+        def spy_kv(*args, **kwargs):
+            calls.append("kv")
+            return real_kv(*args, **kwargs)
+
+        def spy_mla(*args, **kwargs):
+            calls.append("mla")
+            return real_mla(*args, **kwargs)
+
+        idx_a = torch.tensor([4], dtype=torch.int64, device="cuda")
+        idx_b = torch.tensor([5], dtype=torch.int64, device="cuda")
+        with patch.object(
+            memory_pool_host, "transfer_kv_per_layer", spy_kv
+        ), patch.object(memory_pool_host, "transfer_kv_per_layer_mla", spy_mla):
+            mirror = AsyncKVHostPool({0: {"k": (src_k, idx_a), "v": (src_v, idx_a)}})
+            try:
+                self.assertIn(0, mirror._prebound_fused_kv)
+                first_prebound = mirror._prebound_fused_kv[0]
+                mirror.publish(0)
+                mirror.mark_layer_end(0)
+                mirror.finish()
+                self.assertEqual(calls, ["kv"])
+                with mirror.read(0) as outputs:
+                    self.assertTrue(
+                        torch.equal(outputs["k"], src_k.index_select(0, idx_a).cpu())
+                    )
+                    self.assertTrue(
+                        torch.equal(outputs["v"], src_v.index_select(0, idx_a).cpu())
+                    )
+
+                mirror.begin_step({0: {"k": (src_k, idx_b), "v": (src_v, idx_b)}})
+                self.assertIn(0, mirror._prebound_fused_kv)
+                self.assertIsNot(mirror._prebound_fused_kv[0], first_prebound)
+                mirror.publish(0)
+                mirror.mark_layer_end(0)
+                mirror.finish()
+                self.assertEqual(calls, ["kv", "kv"])
+                with mirror.read(0) as outputs:
+                    self.assertTrue(
+                        torch.equal(outputs["k"], src_k.index_select(0, idx_b).cpu())
+                    )
+                    self.assertTrue(
+                        torch.equal(outputs["v"], src_v.index_select(0, idx_b).cpu())
+                    )
+            finally:
+                mirror.close()
+            self.assertEqual(mirror._prebound_fused_kv, {})
+
 
 class TestLayerwiseSelections(CustomTestCase):
     def test_resolve_selections_owned_snapshot_and_duplicate_collapse(self):

@@ -807,11 +807,19 @@ def _run_paired(engine, probe_dir, layout, input_ids, params, layers):
     # Keep all arms for diagnosis even if a layer missed its deadline.
     for arm in ("warmup", "b1", "b2"):
         _validate(arms[arm], layers, len(input_ids), lengths, layout=layout)
-    if any(outputs[arm] != outputs["a1"] for arm in ("b1", "b2", "a2")):
-        raise RuntimeError("paired output token sequences differ")
     metrics = _paired_metrics(arms, layout)
     for (phase, metric), (base, mirror) in metrics.items():
         print("KV_PAIR", phase, metric, base, mirror, flush=True)
+    # Compare repeats within each mode as well as across modes. Only report
+    # offsets so that private request content stays out of the diagnostics.
+    mismatches = []
+    for left, right in (("a1", "a2"), ("b1", "b2"), ("a1", "b1")):
+        for group, (a, b) in enumerate(zip(outputs[left], outputs[right])):
+            if a != b:
+                first = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
+                mismatches.append((left, right, group, first))
+    if mismatches:
+        raise RuntimeError(f"paired output token sequences differ: {mismatches}")
     if any(mirror > base for base, mirror in metrics.values()):
         raise RuntimeError("paired median latency increased")
 

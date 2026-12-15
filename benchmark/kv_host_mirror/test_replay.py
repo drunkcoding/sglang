@@ -970,8 +970,10 @@ def test_paired_timing_keeps_setup_and_rejects_unmatched_work():
         replay._paired_metrics(arms, layout)
 
 
-@pytest.mark.parametrize("extra_wall", [0, 0.001])
-def test_paired_replay_flushes_and_gates_wall_time(monkeypatch, tmp_path, extra_wall):
+@pytest.mark.parametrize("extra_wall,diverge", [(0, False), (0.001, False), (0, True)])
+def test_paired_replay_flushes_and_gates_wall_time(
+    monkeypatch, tmp_path, extra_wall, diverge
+):
     layout = replay._make_layout(4, 1, 2)
     calls = []
 
@@ -993,8 +995,11 @@ def test_paired_replay_flushes_and_gates_wall_time(monkeypatch, tmp_path, extra_
                 print(json.dumps(row), file=log)
         assert all(r["sampling_params"]["sampling_seed"] == 42 for r in requests)
         return [
-            {"meta_info": {"completion_tokens": 3}, "output_ids": [1, 2, 3]}
-            for _ in requests
+            {
+                "meta_info": {"completion_tokens": 3},
+                "output_ids": [1, 2, 4 if diverge and arm == "a2" and i == 1 else 3],
+            }
+            for i, _ in enumerate(requests)
         ]
 
     def flush_cache():
@@ -1010,7 +1015,10 @@ def test_paired_replay_flushes_and_gates_wall_time(monkeypatch, tmp_path, extra_
         {"max_new_tokens": 3},
         _LAYERS,
     )
-    if extra_wall:
+    if diverge:
+        with pytest.raises(RuntimeError, match="'a1', 'a2', 1, 2"):
+            replay._run_paired(*args)
+    elif extra_wall:
         with pytest.raises(RuntimeError, match="latency increased"):
             replay._run_paired(*args)
     else:

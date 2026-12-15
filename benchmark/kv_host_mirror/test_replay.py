@@ -176,7 +176,7 @@ def test_cli_defaults_and_attn_dp_constraints():
     with pytest.raises(RuntimeError, match="replicas"):
         replay._make_layout(8, 2, 1)
     with pytest.raises(RuntimeError):
-        replay._make_layout(4, 1, 1)
+        replay._make_layout(4, 1, 8)
 
 
 def test_config_fixed_tp8_dp1():
@@ -254,9 +254,7 @@ def test_all_four_attn_dp_shapes_validated(capsys):
             assert f"ranks {layout.attn_tp_size}/{layout.attn_tp_size}" in out
         groups_seen = {row["group"] for row in records}
         assert groups_seen == set(range(attn_dp_size))
-        assert all(
-            row["rid"] == f"kv-probe-{row['group']}" for row in records
-        )
+        assert all(row["rid"] == f"kv-probe-{row['group']}" for row in records)
 
 
 def test_later_group_short_completion_is_not_a_missing_step(capsys):
@@ -304,15 +302,27 @@ def test_wrong_rank_mapping_and_group_ids_rejected():
     # Rank 5 belongs to attention-DP group 1: never route it as group 0.
     with pytest.raises(RuntimeError, match="misrouted rid"):
         replay._validate(
-            mutated(5, rid="kv-probe-0"), set(_LAYERS), _PROMPT, completions, layout=layout
+            mutated(5, rid="kv-probe-0"),
+            set(_LAYERS),
+            _PROMPT,
+            completions,
+            layout=layout,
         )
     with pytest.raises(RuntimeError, match="misrouted identity"):
         replay._validate(
-            mutated(5, attn_dp_rank=0), set(_LAYERS), _PROMPT, completions, layout=layout
+            mutated(5, attn_dp_rank=0),
+            set(_LAYERS),
+            _PROMPT,
+            completions,
+            layout=layout,
         )
     with pytest.raises(RuntimeError, match="misrouted identity"):
         replay._validate(
-            mutated(5, attn_tp_rank=0), set(_LAYERS), _PROMPT, completions, layout=layout
+            mutated(5, attn_tp_rank=0),
+            set(_LAYERS),
+            _PROMPT,
+            completions,
+            layout=layout,
         )
     with pytest.raises(RuntimeError, match="misrouted identity"):
         replay._validate(
@@ -347,9 +357,7 @@ def test_wrong_rank_mapping_and_group_ids_rejected():
         dict(row, widths=dict(row["widths"], attn_tp_size=8)) for row in records
     ]
     with pytest.raises(RuntimeError, match="widths.attn_tp_size"):
-        replay._validate(
-            bad_widths, set(_LAYERS), _PROMPT, completions, layout=layout
-        )
+        replay._validate(bad_widths, set(_LAYERS), _PROMPT, completions, layout=layout)
 
 
 def test_missing_active_step_and_totals_rejected():
@@ -371,9 +379,7 @@ def test_missing_active_step_and_totals_rejected():
         )
     ]
     with pytest.raises(RuntimeError, match="decode steps"):
-        replay._validate(
-            missing, set(_LAYERS), _PROMPT, completions, layout=layout
-        )
+        replay._validate(missing, set(_LAYERS), _PROMPT, completions, layout=layout)
 
     # A whole group missing its last decode step is caught by its completion.
     short = [row for row in records if not (row["group"] == 3 and row["step"] == 22)]
@@ -382,9 +388,7 @@ def test_missing_active_step_and_totals_rejected():
 
     # Wrong per-group completion count.
     with pytest.raises(RuntimeError, match="decode steps"):
-        replay._validate(
-            records, set(_LAYERS), _PROMPT, [2, 3, 3, 5], layout=layout
-        )
+        replay._validate(records, set(_LAYERS), _PROMPT, [2, 3, 3, 5], layout=layout)
 
     # Wrong prompt total in one group.
     bad_prompt = [dict(row) for row in records]
@@ -392,9 +396,7 @@ def test_missing_active_step_and_totals_rejected():
         if row["group"] == 1 and row["phase"] == "extend":
             row["tokens"] = _PROMPT + 1
     with pytest.raises(RuntimeError, match="prompt size"):
-        replay._validate(
-            bad_prompt, set(_LAYERS), _PROMPT, completions, layout=layout
-        )
+        replay._validate(bad_prompt, set(_LAYERS), _PROMPT, completions, layout=layout)
 
     # Decode token totals must be exactly one token per completion step.
     bad_decode = [dict(row) for row in records]
@@ -403,21 +405,23 @@ def test_missing_active_step_and_totals_rejected():
             row["tokens"] = 2
             break
     with pytest.raises(RuntimeError, match="expected 1"):
-        replay._validate(
-            bad_decode, set(_LAYERS), _PROMPT, completions, layout=layout
-        )
+        replay._validate(bad_decode, set(_LAYERS), _PROMPT, completions, layout=layout)
 
     # Extend after decode is rejected even with matching totals.
     reordered = []
     for rank in _RANKS:
         reordered.append(
-            _identity_record(rank, 1, "extend", {0: 1.0, 1: 1.0, 2: 1.0}, layout=layout, tokens=2)
+            _identity_record(
+                rank, 1, "extend", {0: 1.0, 1: 1.0, 2: 1.0}, layout=layout, tokens=2
+            )
         )
         reordered.append(
             _identity_record(rank, 2, "decode", {0: 1.0, 1: 1.0, 2: 1.0}, layout=layout)
         )
         reordered.append(
-            _identity_record(rank, 3, "extend", {0: 1.0, 1: 1.0, 2: 1.0}, layout=layout, tokens=3)
+            _identity_record(
+                rank, 3, "extend", {0: 1.0, 1: 1.0, 2: 1.0}, layout=layout, tokens=3
+            )
         )
     with pytest.raises(RuntimeError, match="extend step after decode"):
         replay._validate(reordered, set(_LAYERS), _PROMPT, [2], layout=None)
@@ -581,9 +585,10 @@ def test_deepseek_expected_layers_follow_v41_normalization(tmp_path):
             "vision_config": {"num_hidden_layers": 9},
         }
     ) == {0, 1, 2, 3}
-    assert load(
-        {"text_config": {"num_hidden_layers": 4}, "num_hidden_layers": 2}
-    ) == {0, 1}
+    assert load({"text_config": {"num_hidden_layers": 4}, "num_hidden_layers": 2}) == {
+        0,
+        1,
+    }
     for bad in (
         {"model_type": "deepseek_v41"},
         {"text_config": {}},
@@ -669,9 +674,7 @@ def test_probe_requests_and_engine_loop():
 
     engine = FakeEngine()
     try:
-        requests = replay._probe_requests(
-            [1, 2, 3], {"temperature": 0, "top_p": 1}, 1
-        )
+        requests = replay._probe_requests([1, 2, 3], {"temperature": 0, "top_p": 1}, 1)
         results = replay._run_requests(engine, requests)
         assert engine.loop.used == 1
         assert len(calls) == 1
@@ -685,9 +688,7 @@ def test_probe_requests_and_engine_loop():
     calls.clear()
     engine = FakeEngine()
     try:
-        requests = replay._probe_requests(
-            [1, 2, 3], {"temperature": 0, "top_p": 1}, 4
-        )
+        requests = replay._probe_requests([1, 2, 3], {"temperature": 0, "top_p": 1}, 4)
         results = replay._run_requests(engine, requests)
         assert engine.loop.used == 1
         assert engine.max_active == 4
@@ -726,9 +727,11 @@ def _fake_parallel(
         "tp_size": tp_size,
         "dp_size": dp_size,
         "attn_dp_size": attn_dp_size,
-        "attn_tp_size": tp_size // attn_dp_size
-        if attn_dp_size > 0 and tp_size % attn_dp_size == 0
-        else 1,
+        "attn_tp_size": (
+            tp_size // attn_dp_size
+            if attn_dp_size > 0 and tp_size % attn_dp_size == 0
+            else 1
+        ),
         "attn_cp_size": 1,
         "attn_dcp_size": 1,
         "pp_size": 1,
@@ -867,8 +870,8 @@ def test_probe_wrong_mapping_and_replicas_rejected():
         # independent DP replicas are rejected outright
         _fake_parallel(8, 2, 1, tp_rank=0, dp_rank=0, attn_tp_rank=0),
         _fake_parallel(4, 2, 1, tp_rank=1, dp_rank=1, attn_tp_rank=1),
-        # fixed TP=8 cell and supported 1/2/4/8 attention-DP sizes only
-        _fake_parallel(4, 1, 1, tp_rank=0, attn_tp_rank=0),
+        # attention groups must fit the selected world
+        _fake_parallel(4, 1, 8, tp_rank=0, attn_tp_rank=0),
         _fake_parallel(8, 1, 3, tp_rank=0, attn_tp_rank=0),
         _fake_parallel(8, 1, 16, tp_rank=0, attn_tp_rank=0),
         # CP / DCP / PP unsupported
@@ -922,3 +925,26 @@ def test_probe_idle_steps_are_ignored():
         is_idle=lambda: False, is_decode=lambda: False, is_extend=lambda: True
     )
     assert probe._phase(SimpleNamespace(forward_mode=extend)) == "extend"
+
+
+@pytest.mark.parametrize("adp", (1, 2, 4))
+def test_four_gpu_coverage(adp):
+    layout = replay._make_layout(4, 1, adp)
+    assert layout.attn_tp_size == 4 // adp
+    rows = _layout_records(layout, _COMPLETION)
+
+    def validate():
+        return replay._validate(
+            rows, set(_LAYERS), _PROMPT, [_COMPLETION] * adp, layout=layout
+        )
+
+    validate()
+    rows[-1]["slack_ms"]["2"] = -0.001
+    with pytest.raises(RuntimeError):
+        validate()
+    rows[-1]["slack_ms"].pop("2")
+    with pytest.raises(RuntimeError):
+        validate()
+    rows[:] = [r for r in rows if r["rank"] != 3]
+    with pytest.raises(RuntimeError):
+        validate()

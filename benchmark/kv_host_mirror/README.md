@@ -3,8 +3,8 @@
 `probe.py` is a benchmark-only opt-in wrapper that attaches the existing
 per-layer `AsyncKVHostPool` mirror to real `ModelRunner.forward` calls. It does
 not modify production code and supports only plain unpadded eager TP on CUDA for
-Qwen4 QSA and DeepSeek-V4.1 pools in a fixed 8-GPU cell (`tp_size=8`,
-`dp_size=1`) with attention DP (`attn_dp_size` 1, 2, 4 or 8).
+Qwen4 QSA on four or eight GPUs and DeepSeek-V4.1 on eight GPUs.
+See the [functional coverage](functional.md) for the Qwen4 restore tests.
 
 ## Activation
 
@@ -151,10 +151,10 @@ prefill/decode disaggregation is rejected for non-DeepSeek-V4.1 models, and
 combined with it. Qwen adds explicit high reasoning effort
 (`reasoning_effort="high"`); DeepSeek encodes requests with
 `DeepSeekRecipe.from_hf_tokenizer("dsv41", tok).encode(..., thinking=False)`.
-Both use TP=8 with no independent DP replicas (`dp_size=1`), eager mode (CUDA
+Both default to TP=8 with no independent DP replicas (`dp_size=1`), eager mode (CUDA
 graphs and overlap scheduling disabled).
 `--attn-dp-size` (default 1) selects 1, 2, 4 or 8 attention-DP groups inside
-the same 8-GPU cell. DeepSeek sets `ep_size=8` (expert parallel over the same 8
+the selected world, up to its size. DeepSeek sets `ep_size=8` (expert parallel over the same 8
 ranks, `moe_tp_size=1`) so its MoE partition `2304 // moe_tp_size` stays a
 multiple of 128, as `Mxfp4FlashinferCutlassMoEMethod` requires; Qwen leaves
 `ep_size` unset (EP1). Timings from different EP placements are not
@@ -163,9 +163,9 @@ against Qwen.
 
 ### Attention DP vs independent DP replicas
 
-Attention DP splits the fixed 8-GPU TP=8 cell into `attn_dp_size` attention-DP
-groups of `attn_tp_size = 8 // attn_dp_size` ranks each. Every group runs the
-same TP forward on its own request in the same 8 processes:
+Attention DP splits the selected world into `attn_dp_size` attention-DP
+groups of `attn_tp_size = tp_size // attn_dp_size` ranks each. Every group runs the
+same TP forward on its own request across its attention ranks:
 `attn_dp_rank = tp_rank // attn_tp_size` and
 `attn_tp_rank = tp_rank % attn_tp_size`. The launcher fixes `dp_size=1`.
 When Attention DP is active, the controller passes the attention group
@@ -220,3 +220,15 @@ real request release path, not garbage collection; if a process is killed before
 its request is released, cleanup is left to process teardown and is not
 validated here. Keep the probe directory free of prompts, secrets, and user
 data.
+
+### Four-card Qwen4 run
+
+Use `--world-size 4` with `--model qwen` and `--attn-dp-size 1`, `2` or `4`.
+These select attention TP4, TP2×DP2 and TP1×DP4. The default world size is
+eight. Each layout requires every rank and every expected KV layer.
+
+For a matched control, run the same command with `--control` and a fresh
+output directory. Both runs record CUDA `forward_ms` around the model runner
+call. This includes launch gaps and excludes plan construction, verification,
+and logging. A control run has no mirror and cannot establish an overlap pass.
+Compare matched phases and token counts separately from the layer deadlines.

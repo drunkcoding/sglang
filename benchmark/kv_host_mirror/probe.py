@@ -3,7 +3,7 @@
 Benchmark only. Wrap an isolated deployment copy of ``ModelRunner.forward``
 with ``@observe_forward``; unset/empty ``KV_PROBE_DIR`` is a transparent
 baseline. Supported scope: plain unpadded eager TP on CUDA for Qwen4 QSA and
-DeepSeek-V4.1 pools in a fixed 8-GPU TP=8 cell with attention DP
+DeepSeek-V4.1 pools in a 4- or 8-GPU cell with attention DP
 (``attn_dp_size`` 1, 2, 4 or 8, ``dp_size=1``), with no independent DP
 replicas, draft, speculative decoding, CUDA graphs, CP, DCP or PP.
 """
@@ -27,7 +27,7 @@ __all__ = ["observe_forward"]
 _MISSING = object()
 _RUNNERS = weakref.WeakKeyDictionary()
 _MIRROR_BINDINGS_ATTR = "kv_host_mirror_bindings"
-_WORLD_RANKS = 8
+_WORLD_RANKS = (4, 8)
 _ADP_SIZES = (1, 2, 4, 8)
 
 
@@ -201,9 +201,7 @@ _EARLY_TIMING_KEYS = ("start_to_publish_ms", "done_to_layer_end_ms", "copy_ms")
 def _plan_early_layers(plan) -> list[int]:
     """Layers planned for the two-stage Qwen4 early compressed-index copy."""
     return sorted(
-        layer
-        for layer, comps in plan.items()
-        if {"k", "v", "index"} <= set(comps)
+        layer for layer, comps in plan.items() if {"k", "v", "index"} <= set(comps)
     )
 
 
@@ -325,16 +323,14 @@ def _parallel_info(parallel):
     ):
         if value != 1:
             raise _unsupported(f"{name}={value}")
-    if tp_size != _WORLD_RANKS:
+    if tp_size not in _WORLD_RANKS or tp_size % attn_dp_size:
         raise _unsupported(f"tp_size={tp_size} != {_WORLD_RANKS}")
     if dp_size != 1:
         raise _unsupported(
             f"independent DP replicas are unsupported (dp_size={dp_size})"
         )
     if attn_dp_size not in _ADP_SIZES:
-        raise _unsupported(
-            f"attn_dp_size={attn_dp_size} not in {list(_ADP_SIZES)}"
-        )
+        raise _unsupported(f"attn_dp_size={attn_dp_size} not in {list(_ADP_SIZES)}")
     if attn_tp_size != tp_size // attn_dp_size:
         raise _unsupported(
             f"attn_tp_size={attn_tp_size} != tp_size // attn_dp_size="
@@ -343,9 +339,7 @@ def _parallel_info(parallel):
     if ep_size > tp_size or tp_size % ep_size:
         raise _unsupported(f"ep_size={ep_size} invalid for tp_size={tp_size}")
     if tp_size % moe_ep_size:
-        raise _unsupported(
-            f"moe_ep_size={moe_ep_size} invalid for tp_size={tp_size}"
-        )
+        raise _unsupported(f"moe_ep_size={moe_ep_size} invalid for tp_size={tp_size}")
 
     tp_rank = _parallel_int(parallel, "tp_rank")
     if not 0 <= tp_rank < tp_size:
@@ -361,7 +355,7 @@ def _parallel_info(parallel):
             f"attn_tp_rank={attn_tp_rank} out of range for attn_tp_size={attn_tp_size}"
         )
     # Attention-local TP validation: ranks are laid out (attn_dp, attn_tp)
-    # with attn_tp changing fastest inside the fixed TP=8 cell.
+    # with attn_tp changing fastest inside the TP cell.
     if (
         attn_dp_rank != tp_rank // attn_tp_size
         or attn_tp_rank != tp_rank % attn_tp_size
@@ -613,11 +607,6 @@ def observe_forward(fn):
             slots = out_cache_loc.long().flatten()
             _check_plain_unpadded(batch, phase, slots)
             request_id, req_pool_idx, generation, pool = _request_target(runner, batch)
-            plan = _build_plan(runner, batch, phase, slots)
-            mirror = _ensure_mirror(
-                state, request_id, req_pool_idx, generation, pool, plan
-            )
-
             forward_id = getattr(runner, "forward_pass_id", None)
             if isinstance(forward_id, int) and not isinstance(forward_id, bool):
                 step = forward_id + 1
@@ -625,13 +614,42 @@ def observe_forward(fn):
                 state.fallback_step += 1
                 step = state.fallback_step
 
+            start = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            if os.environ.get("KV_PROBE_CONTROL") == "1":
+                start.record()
+                output = fn(*args, **kwargs)
+                end.record()
+                end.synchronize()
+                _log_jsonl(
+                    probe_dir,
+                    dict(
+                        parallel_info,
+                        rid=request_id,
+                        step=step,
+                        phase=phase,
+                        tokens=int(slots.numel()),
+                        control=True,
+                        forward_ms=start.elapsed_time(end),
+                    ),
+                )
+                return output
+
+            plan = _build_plan(runner, batch, phase, slots)
+            mirror = _ensure_mirror(
+                state, request_id, req_pool_idx, generation, pool, plan
+            )
+
             previous = getattr(batch, "kv_host_mirror", _MISSING)
             try:
                 batch.kv_host_mirror = mirror
+                start.record()
                 output = fn(*args, **kwargs)
+                end.record()
                 if getattr(output, "can_run_graph", False):
                     raise _unsupported("CUDA graph execution")
                 slack = mirror.finish()
+                end.synchronize()
             finally:
                 if previous is _MISSING:
                     try:
@@ -675,6 +693,7 @@ def observe_forward(fn):
                 "rid": request_id,
                 "step": step,
                 "phase": phase,
+                "forward_ms": start.elapsed_time(end),
                 "slack_ms": {
                     str(layer): float(slack[layer]) for layer in expected_layers
                 },

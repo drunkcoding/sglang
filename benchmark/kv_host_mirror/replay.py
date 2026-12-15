@@ -1,8 +1,8 @@
 """Replay one request per attention-DP group and validate probe logs.
 
 The isolated deployment copy must wrap ``ModelRunner.forward`` with
-``observe_forward`` from this directory. Every run uses exactly 8 GPUs with
-fixed TP=8 and no independent DP replicas (``dp_size=1``);
+``observe_forward`` from this directory. The default is TP=8, with TP=4 available
+for Qwen4 and no independent DP replicas (``dp_size=1``);
 ``--attn-dp-size`` selects 1, 2, 4 or 8 attention-DP groups. All model,
 tokenizer and request paths are provided on the command line;
 ``--probe-dir`` (or ``KV_PROBE_DIR``) must be a fresh log directory and the
@@ -68,21 +68,19 @@ class _Layout:
         "world_ranks",
     )
 
-    def __init__(self, attn_dp_size):
-        self.tp_size = _RANKS
+    def __init__(self, attn_dp_size, world_size):
+        self.tp_size = world_size
         self.dp_size = 1
         self.attn_dp_size = attn_dp_size
-        self.attn_tp_size = _RANKS // attn_dp_size
+        self.attn_tp_size = world_size // attn_dp_size
         self.groups = attn_dp_size
         self.mode = "adp" if attn_dp_size > 1 else "tp"
-        self.world_ranks = _RANKS
+        self.world_ranks = world_size
 
 
 def _make_layout(tp_size=8, dp_size=1, attn_dp_size=1):
-    if isinstance(tp_size, bool) or tp_size != _RANKS:
-        raise RuntimeError(
-            f"invalid layout: tp_size={tp_size!r} must be fixed at {_RANKS}"
-        )
+    if isinstance(tp_size, bool) or tp_size not in (4, 8):
+        raise RuntimeError(f"invalid layout: tp_size={tp_size!r} must be 4 or 8")
     if isinstance(dp_size, bool) or dp_size != 1:
         raise RuntimeError(
             "invalid layout: independent DP replicas are not supported "
@@ -93,16 +91,27 @@ def _make_layout(tp_size=8, dp_size=1, attn_dp_size=1):
             f"invalid layout: attn_dp_size={attn_dp_size!r} must be one of "
             f"{list(_ADP_SIZES)}"
         )
-    return _Layout(attn_dp_size)
+    if tp_size % attn_dp_size:
+        raise RuntimeError("attention groups must divide the world size")
+    return _Layout(attn_dp_size, tp_size)
 
 
 def _layout_from_args(args):
-    return _make_layout(_RANKS, 1, getattr(args, "attn_dp_size", 1))
+    world = getattr(args, "world_size", _RANKS)
+    if world == 4 and args.model != "qwen":
+        raise RuntimeError("The four-GPU replay is Qwen4 only")
+    return _make_layout(world, 1, getattr(args, "attn_dp_size", 1))
 
 
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", choices=("qwen", "deepseek"), required=True)
+    parser.add_argument("--world-size", type=int, choices=(4, 8), default=8)
+    parser.add_argument(
+        "--control",
+        action="store_true",
+        help="Time the same model without KV publication",
+    )
     parser.add_argument("--model-dir", required=True)
     parser.add_argument("--tokenizer-dir", required=True)
     parser.add_argument("--request-file", required=True)
@@ -116,7 +125,7 @@ def _parse_args(argv=None):
         "--attn-dp-size",
         type=int,
         default=1,
-        help="Attention-DP groups over the fixed 8-GPU TP=8 cell (1, 2, 4 or 8).",
+        help="Attention-DP groups over the selected TP cell (1, 2, 4 or 8).",
     )
     args = parser.parse_args(argv)
     _layout_from_args(args)
@@ -237,6 +246,7 @@ def _config(args):
     config = dict(
         model_path=args.model_dir,
         tokenizer_path=args.tokenizer_dir,
+        random_seed=42,
         tp_size=layout.tp_size,
         dp_size=layout.dp_size,
         attn_dp_size=layout.attn_dp_size,
@@ -450,9 +460,7 @@ def _group_completions(value, groups):
                 f"completion_tokens count {len(value)} != groups {groups}"
             )
         return {
-            group: _positive_int(
-                value[group], f"completion_tokens for group {group}"
-            )
+            group: _positive_int(value[group], f"completion_tokens for group {group}")
             for group in range(groups)
         }
     count = _positive_int(value, "completion_tokens")
@@ -739,6 +747,7 @@ def main(argv=None):
     layout = _layout_from_args(args)
     probe_dir = _fresh_probe_dir(args.probe_dir or os.environ.get("KV_PROBE_DIR"))
     os.environ["KV_PROBE_DIR"] = str(probe_dir)
+    os.environ["KV_PROBE_CONTROL"] = "1" if args.control else "0"
     body = _load_body(args.request_file)
     expected_layers = _load_expected_layers(args.model, args.model_dir)
 
@@ -757,8 +766,7 @@ def main(argv=None):
         requests = _probe_requests(input_ids, sampling_params, layout.groups)
         results = _run_requests(engine, requests)
         completions = [
-            _completion_tokens(result, group)
-            for group, result in enumerate(results)
+            _completion_tokens(result, group) for group, result in enumerate(results)
         ]
         for group, completion in enumerate(completions):
             print(
@@ -778,6 +786,15 @@ def main(argv=None):
         engine.shutdown()
 
     records = _read_records(probe_dir)
+    if args.control:
+        if {r["rank"] for r in records} != set(range(layout.world_ranks)):
+            raise RuntimeError("Incomplete control ranks")
+        for record in records:
+            _check_identity(record, layout, record["rank"])
+            if not record.get("control") or not 0 < record["forward_ms"] < math.inf:
+                raise RuntimeError("Invalid control measurement")
+        print("KV_CONTROL", len(records), "rank steps", flush=True)
+        return
     values, expected_layers = _validate(
         records, expected_layers, len(input_ids), completions, layout=layout
     )

@@ -182,6 +182,7 @@ def main():
         required=True,
     )
     parser.add_argument("--deterministic", action="store_true")
+    parser.add_argument("--corpus", action="store_true")
     args = parser.parse_args()
     if args.stage == "check":
         model_check(args.model)
@@ -189,7 +190,22 @@ def main():
     configure_matmul(args.deterministic)
     import sglang as sgl
 
-    data = inputs(args.tokenizer, args.requests)
+    if args.corpus:
+        import corpus
+        from transformers import AutoTokenizer
+
+        if not args.deterministic:
+            raise ValueError(
+                "Use the same deterministic configuration for all corpus stages"
+            )
+        rows = corpus.load(args.requests)
+        prompts, effort = corpus.encode(
+            rows, AutoTokenizer.from_pretrained(args.tokenizer, trust_remote_code=False)
+        )
+        print("CORPUS", len(rows), effort, flush=True)
+        data = {k: prompts[i] for k, i in corpus.PILOT.items()}
+    else:
+        data = inputs(args.tokenizer, args.requests)
     opts = {}
     if args.stage.startswith("B"):
         opts.update(cb_decode_horizon_tokens=512, min_prefill_compute_tokens=512)
@@ -203,8 +219,8 @@ def main():
         dp_size=1,
         attn_dp_size=1,
         language_model_only=True,
-        context_length=8192,
-        max_running_requests=8,
+        context_length=corpus.CONTEXT if args.corpus else 8192,
+        max_running_requests=corpus.CONCURRENCY if args.corpus else 8,
         mem_fraction_static=0.83,
         cuda_graph_backend_decode="disabled",
         cuda_graph_backend_prefill="disabled",
@@ -214,7 +230,7 @@ def main():
         mamba_ssm_dtype="bfloat16",
         mamba_radix_cache_strategy="extra_buffer",
         mamba_track_interval=128,
-        max_mamba_cache_size=128,
+        max_mamba_cache_size=1024 if args.corpus else 128,
         ple_offload_embedding=True,
         ple_offload_backend="pinned",
         chunked_prefill_size=2048,
@@ -234,6 +250,26 @@ def main():
         warm = once()
         if not engine.flush_cache().success:
             raise RuntimeError("Warmup cache flush failed")
+        if args.corpus and args.stage in {"A1", "B1", "B2", "A2"}:
+            with (args.results / (args.stage + ".jsonl")).open("x") as out:
+                report = engine.loop.run_until_complete(
+                    corpus.measure(engine, rows, prompts, out)
+                )
+            report.update(
+                stage=args.stage,
+                source=corpus.SOURCE,
+                inputs_hash=corpus.digest(prompts),
+                effort=effort,
+                concurrency=corpus.CONCURRENCY,
+                warmup_s=warm["e2e_s"],
+                options=opts,
+            )
+            with (args.results / (args.stage + ".summary")).open("x") as out:
+                print(json.dumps(report, allow_nan=False), file=out)
+            print(
+                "RESULT", args.stage, report["e2e_s"], report["output_tps"], flush=True
+            )
+            return
         result = once()
         result.update(
             stage=args.stage,

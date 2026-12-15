@@ -22,3 +22,17 @@ Each launch warms the entire six-request workload once and flushes the request c
 Batch E2E runs from the first engine request submission to the last streamed output. Initialization, tokenization and warmup are excluded. For each policy divide 1,328 output tokens and 12 requests by the sum of its two E2E times. Report per-request E2E and TTFT as diagnostics. Any positive pooled output throughput change meets the directional performance criterion. A single ABBA cycle cannot establish statistical significance, production capacity or semantic quality.
 
 The CPU script replaces the development worktree's temporary runner. Tests in `test/registered/unit/managers/test_cb_compute_bound_admission.py` cover the constructor, resource cleanup and feasible-pack regressions. No checkout-specific source rewriting or remote credentials are needed.
+
+## Full Qwen4 request corpus
+
+Use the same reserved environment and variables, pointing `CB_REQUESTS` to the original `qwen4-35b-a3b_medium.jsonl` from the 2026-12-10 dataset. Run the local CPU checks with `python3 benchmark/cb_admission/test_corpus.py`.
+
+```bash
+benchmark/cb_admission/corpus.sh benchmark/cb_admission/launch.sh "$PWD/corpus-results"
+```
+
+The driver checks SHA256, unique IDs and request count. It passes whole message lists to the tokenizer. It tries medium reasoning first and falls back to high if the template rejects the effort. Three non-thinking rows retain thinking disabled. The selected effort is reported. All stages use TP4 BF16, deterministic inference, invariant Triton matmul, an 81,920-token context and a running cap of 192.
+
+First compare six complete prompts (zero-based rows 0, 67, 1, 2, 405 and 829) with the fixed greedy output lengths above across two independent controls and a B pilot. This is a repeatability check on a sample. Each fresh engine warms on that same six-request schedule and flushes its request cache.
+
+On success, each ABBA stage submits all 1,361 rows exactly once at concurrency 192. The timed path uses pre-tokenized engine requests, original temperature and top-p, a stable per-row sampling seed, non-streaming responses and natural EOS with the source output limit. Tokenization and launch are excluded. Record actual output lengths, stop counts, cohort E2E, request latency percentiles, QPS, logical and uncached input rates and output throughput. A and B use the sum of actual generated tokens over the sum of both measured windows. Compare request throughput too, since sampling can change output lengths. These measurements do not establish exact output equality on the full stochastic corpus.

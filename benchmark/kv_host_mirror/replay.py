@@ -129,6 +129,11 @@ def _parse_args(argv=None):
         action="store_true",
         help="Use the legacy per-layer deadline diagnostic in paired replay",
     )
+    parser.add_argument(
+        "--performance-only",
+        action="store_true",
+        help="Defer generated ID comparison in eventual ABBA. Keep full host byte and latency checks.",
+    )
     parser.add_argument("--model-dir", required=True)
     parser.add_argument("--tokenizer-dir", required=True)
     parser.add_argument("--request-file", required=True)
@@ -145,6 +150,10 @@ def _parse_args(argv=None):
         help="Attention-DP groups over the selected TP cell (1, 2, 4 or 8).",
     )
     args = parser.parse_args(argv)
+    if args.performance_only and (
+        not args.paired or args.layerwise or args.profile_decode
+    ):
+        parser.error("--performance-only requires eventual --paired replay")
     if args.layerwise and not args.paired:
         parser.error("--layerwise requires --paired")
     if args.profile_decode and not args.paired:
@@ -946,6 +955,7 @@ def _run_paired(
     *,
     profile_decode=False,
     eventual=False,
+    performance_only=False,
 ):
     arms = {}
     outputs = {}
@@ -1003,16 +1013,19 @@ def _run_paired(
     metrics = _paired_metrics(arms, layout)
     for (phase, metric), (base, mirror) in metrics.items():
         print("KV_PAIR", phase, metric, base, mirror, flush=True)
-    # Compare repeats within each mode as well as across modes. Only report
-    # offsets so that private request content stays out of the diagnostics.
-    mismatches = []
-    for left, right in (("a1", "a2"), ("b1", "b2"), ("a1", "b1")):
-        for group, (a, b) in enumerate(zip(outputs[left], outputs[right])):
-            if a != b:
-                first = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
-                mismatches.append((left, right, group, first))
-    if mismatches:
-        raise RuntimeError(f"paired output token sequences differ: {mismatches}")
+    if performance_only:
+        print("KV_OUTPUT_IDS deferred", flush=True)
+    else:
+        # Compare repeats within each mode as well as across modes. Only report
+        # offsets so that private request content stays out of the diagnostics.
+        mismatches = []
+        for left, right in (("a1", "a2"), ("b1", "b2"), ("a1", "b1")):
+            for group, (a, b) in enumerate(zip(outputs[left], outputs[right])):
+                if a != b:
+                    first = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
+                    mismatches.append((left, right, group, first))
+        if mismatches:
+            raise RuntimeError(f"paired output token sequences differ: {mismatches}")
     if any(
         mirror > base
         for (phase, _), (base, mirror) in metrics.items()
@@ -1056,6 +1069,7 @@ def main(argv=None):
                 expected_layers,
                 profile_decode=args.profile_decode,
                 eventual=eventual,
+                performance_only=args.performance_only,
             )
         requests = _probe_requests(input_ids, sampling_params, layout.groups)
         results = _run_requests(engine, requests)

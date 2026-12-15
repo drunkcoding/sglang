@@ -8,7 +8,9 @@ batch callback returned successfully, so an error never publishes a partial
 watermark. Pure stdlib, no torch dependency.
 """
 
+import math
 import threading
+import time
 from collections import deque
 
 __all__ = ["MirrorQueue"]
@@ -24,9 +26,15 @@ class MirrorQueue:
     poisoned: the worker stops, the watermark does not move, queued payloads
     are released, and ``wait``, ``submit`` and ``close`` raise a
     ``RuntimeError`` whose ``__cause__`` is the original callback error.
+
+    Opt-in coalescing: with ``batch_delay_s > 0`` the worker holds a partial
+    batch until ``batch_size`` is reached, ``max_pending`` is reached, a
+    ``flush=True`` submit or a ``wait(version)`` marks an urgent watermark,
+    ``close`` is called, or the deadline anchored to the oldest queued payload
+    expires. The default ``batch_delay_s=0.0`` dispatches immediately.
     """
 
-    def __init__(self, copy_batch, *, max_pending=32, batch_size=8):
+    def __init__(self, copy_batch, *, max_pending=32, batch_size=8, batch_delay_s=0.0):
         if not callable(copy_batch):
             raise TypeError("copy_batch must be callable")
         if (
@@ -41,9 +49,17 @@ class MirrorQueue:
             or batch_size < 1
         ):
             raise ValueError("batch_size must be a positive integer")
+        if isinstance(batch_delay_s, bool) or not isinstance(
+            batch_delay_s, (int, float)
+        ):
+            raise ValueError("batch_delay_s must be a finite non-negative number")
+        batch_delay_s = float(batch_delay_s)
+        if not math.isfinite(batch_delay_s) or batch_delay_s < 0.0:
+            raise ValueError("batch_delay_s must be a finite non-negative number")
         self._copy_batch = copy_batch
         self._max_pending = max_pending
         self._batch_size = batch_size
+        self._batch_delay_s = batch_delay_s
         self._cond = threading.Condition()
         self._queue = deque()
         self._submitted_version = 0
@@ -51,6 +67,8 @@ class MirrorQueue:
         self._pending = 0
         self._closed = False
         self._error = None
+        self._urgent_version = 0
+        self._oldest_enqueue_at = None
         self._thread = threading.Thread(
             target=self._worker, name="mirror-queue-worker", daemon=True
         )
@@ -76,8 +94,12 @@ class MirrorQueue:
         if self._error is not None:
             raise RuntimeError("MirrorQueue worker failed") from self._error
 
-    def submit(self, payload):
-        """Accept a payload without blocking and return its version."""
+    def submit(self, payload, *, flush=False):
+        """Accept a payload without blocking and return its version.
+
+        ``flush=True`` marks this payload's version as urgent so the worker
+        dispatches the held batch without waiting for the coalescing deadline.
+        """
         with self._cond:
             self._raise_if_failed()
             if self._closed:
@@ -90,7 +112,13 @@ class MirrorQueue:
             self._submitted_version += 1
             version = self._submitted_version
             self._pending += 1
+            if not self._queue:
+                # Anchor the coalescing deadline to the oldest enqueued payload;
+                # later arrivals never restart the clock.
+                self._oldest_enqueue_at = time.monotonic()
             self._queue.append((version, payload))
+            if flush and version > self._urgent_version:
+                self._urgent_version = version
             self._cond.notify_all()
             return version
 
@@ -103,6 +131,10 @@ class MirrorQueue:
                 raise ValueError(
                     f"version {version} is outside 0..{self._submitted_version}"
                 )
+            if version > self._urgent_version:
+                # Make the requested version urgent so a held batch flushes.
+                self._urgent_version = version
+                self._cond.notify_all()
             while self._host_version < version:
                 self._raise_if_failed()
                 self._cond.wait()
@@ -121,6 +153,20 @@ class MirrorQueue:
         with self._cond:
             self._raise_if_failed()
 
+    def _batch_ready(self):
+        # Caller holds self._cond and self._queue is non-empty.
+        if self._closed:
+            return True
+        if len(self._queue) >= self._batch_size:
+            return True
+        if self._pending >= self._max_pending:
+            return True
+        if self._urgent_version >= self._queue[0][0]:
+            return True
+        if self._oldest_enqueue_at is None:
+            return True
+        return time.monotonic() >= self._oldest_enqueue_at + self._batch_delay_s
+
     def _worker(self):
         while True:
             with self._cond:
@@ -128,9 +174,21 @@ class MirrorQueue:
                     self._cond.wait()
                 if not self._queue:
                     return
+                if self._batch_delay_s > 0:
+                    while not self._batch_ready():
+                        timeout = (
+                            self._oldest_enqueue_at
+                            + self._batch_delay_s
+                            - time.monotonic()
+                        )
+                        if timeout <= 0:
+                            break
+                        self._cond.wait_for(self._batch_ready, timeout)
                 batch = []
                 while self._queue and len(batch) < self._batch_size:
                     batch.append(self._queue.popleft())
+                if not self._queue:
+                    self._oldest_enqueue_at = None
             versions = [version for version, _ in batch]
             payloads = [payload for _, payload in batch]
             batch = None
@@ -142,6 +200,7 @@ class MirrorQueue:
                 with self._cond:
                     self._error = exc
                     self._queue.clear()
+                    self._oldest_enqueue_at = None
                     self._cond.notify_all()
                 return
             payloads = None

@@ -1132,3 +1132,74 @@ def test_decode_reuses_extend_identity_without_reading_device_row():
     pool.req_generation[1] += 1
     with pytest.raises(RuntimeError, match="stale decode"):
         probe._request_target(runner, batch, extend_target=target)
+
+
+@pytest.mark.parametrize("extra", [0.0, 0.01])
+def test_performance_only_defers_output_comparison_but_checks_decode(
+    tmp_path, monkeypatch, extra
+):
+    layout = replay._make_layout(4, 1, 2)
+
+    def generate(engine, requests):
+        arm = requests[0]["rid"].split("/")[0]
+        root = tmp_path / arm
+        (root / "drained").mkdir(parents=True)
+        control = arm.startswith("a")
+        steps = {}
+        with (root / "rank.jsonl").open("w") as log, (root / "drained/rank.jsonl").open(
+            "w"
+        ) as receipts:
+            for row in _layout_records(layout, 3):
+                rank = row["rank"]
+                version = steps[rank] = steps.get(rank, 0) + 1
+                row.update(
+                    rid=f"{arm}/{row['rid']}",
+                    control=control,
+                    submitted=version,
+                    ready=version - 1,
+                    forward_ms=1.0,
+                    wall_ms=1.0 if control else 1.0 + extra,
+                )
+                print(json.dumps(row), file=log)
+                if version == 3:
+                    print(
+                        json.dumps(
+                            dict(
+                                rank=rank,
+                                rid=row["rid"],
+                                verified=True,
+                                layers=list(_LAYERS),
+                                version=3,
+                                tokens=_PROMPT + 2,
+                                drain_ms=0.1,
+                            )
+                        ),
+                        file=receipts,
+                    )
+        return [
+            dict(
+                meta_info=dict(completion_tokens=3),
+                output_ids=[1, 2, 3 if control else 4],
+            )
+            for _ in requests
+        ]
+
+    monkeypatch.setattr(replay, "_run_requests", generate)
+
+    def run():
+        replay._run_paired(
+            SimpleNamespace(flush_cache=lambda: SimpleNamespace(success=True)),
+            tmp_path,
+            layout,
+            list(range(_PROMPT)),
+            {"max_new_tokens": 3},
+            _LAYERS,
+            eventual=True,
+            performance_only=True,
+        )
+
+    if extra:
+        with pytest.raises(RuntimeError, match="latency increased"):
+            run()
+    else:
+        run()

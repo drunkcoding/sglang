@@ -429,6 +429,127 @@ class TestMirrorQueue(unittest.TestCase):
                 setattr(q, name, 5)
         self.assertEqual((q.submitted_version, q.host_version, q.pending), (0, 0, 0))
 
+    def test_batch_delay_groups_until_batch_size(self):
+        batches = []
+
+        def copy_batch(payloads):
+            batches.append(list(payloads))
+
+        q = MirrorQueue(copy_batch, max_pending=8, batch_size=4, batch_delay_s=30.0)
+        self.addCleanup(q.close)
+        started = time.monotonic()
+        self.assertEqual([q.submit(p) for p in ("a", "b", "c")], [1, 2, 3])
+        self.assertEqual((q.submitted_version, q.host_version, q.pending), (3, 0, 3))
+        self.assertEqual(batches, [])  # Below batch_size, deadline far away.
+        self.assertEqual(q.submit("d"), 4)
+        q.wait(4)
+        self.assertEqual(batches, [["a", "b", "c", "d"]])
+        self.assertEqual((q.host_version, q.pending), (4, 0))
+        self.assertLess(time.monotonic() - started, 5.0)
+
+    def test_wait_flush_max_pending_and_close_bypass_deadline(self):
+        # wait(version) flushes a held batch.
+        batches = []
+        q = MirrorQueue(
+            lambda payloads: batches.append(list(payloads)),
+            max_pending=8,
+            batch_size=8,
+            batch_delay_s=30.0,
+        )
+        self.addCleanup(q.close)
+        self.assertEqual(q.submit("a"), 1)
+        self.assertEqual(batches, [])
+        started = time.monotonic()
+        q.wait(1)
+        self.assertEqual(batches, [["a"]])
+        self.assertEqual((q.host_version, q.pending), (1, 0))
+        self.assertLess(time.monotonic() - started, 5.0)
+
+        # submit(flush=True) flushes this and earlier held payloads.
+        batches = []
+        q = MirrorQueue(
+            lambda payloads: batches.append(list(payloads)),
+            max_pending=8,
+            batch_size=8,
+            batch_delay_s=30.0,
+        )
+        self.addCleanup(q.close)
+        self.assertEqual([q.submit("a"), q.submit("b")], [1, 2])
+        self.assertEqual(batches, [])
+        started = time.monotonic()
+        self.assertEqual(q.submit("c", flush=True), 3)
+        q.wait(3)
+        self.assertEqual(batches, [["a", "b", "c"]])
+        self.assertEqual((q.host_version, q.pending), (3, 0))
+        self.assertLess(time.monotonic() - started, 5.0)
+
+        # Reaching max_pending flushes without wait or flush.
+        copied = threading.Event()
+        batches = []
+
+        def copy_capacity(payloads):
+            batches.append(list(payloads))
+            copied.set()
+
+        q = MirrorQueue(copy_capacity, max_pending=2, batch_size=8, batch_delay_s=30.0)
+        self.addCleanup(q.close)
+        self.assertEqual([q.submit("a"), q.submit("b")], [1, 2])
+        self.assertTrue(copied.wait(5.0))
+        q.wait(2)
+        self.assertEqual(batches, [["a", "b"]])
+        self.assertEqual((q.host_version, q.pending), (2, 0))
+
+        # close() drains a held batch promptly.
+        landed = []
+
+        def copy_close(payloads):
+            landed.extend(payloads)
+
+        q = MirrorQueue(copy_close, max_pending=8, batch_size=8, batch_delay_s=30.0)
+        self.assertEqual(q.submit("a"), 1)
+        self.assertEqual(landed, [])
+        started = time.monotonic()
+        q.close()
+        self.assertEqual(landed, ["a"])
+        self.assertEqual((q.host_version, q.pending), (1, 0))
+        self.assertLess(time.monotonic() - started, 5.0)
+
+    def test_batch_delay_deadline_makes_progress(self):
+        copied = threading.Event()
+        batches = []
+
+        def copy_batch(payloads):
+            batches.append(list(payloads))
+            copied.set()
+
+        q = MirrorQueue(copy_batch, max_pending=8, batch_size=8, batch_delay_s=0.05)
+        self.addCleanup(q.close)
+        self.assertEqual([q.submit("a"), q.submit("b")], [1, 2])
+        # Neither batch_size, max_pending, flush, wait nor close fires here.
+        self.assertTrue(copied.wait(5.0))
+        q.wait(2)
+        self.assertEqual(batches, [["a", "b"]])
+        self.assertEqual((q.host_version, q.pending), (2, 0))
+
+    def test_constructor_rejects_invalid_batch_delay(self):
+        for bad in (
+            -1,
+            -0.5,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            True,
+            "1",
+            None,
+        ):
+            with self.assertRaises(ValueError):
+                MirrorQueue(lambda payloads: None, batch_delay_s=bad)
+        q = MirrorQueue(lambda payloads: None, batch_delay_s=0)
+        self.addCleanup(q.close)
+        self.assertEqual(q.submit("a"), 1)
+        q.wait(1)
+        self.assertEqual((q.host_version, q.pending), (1, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

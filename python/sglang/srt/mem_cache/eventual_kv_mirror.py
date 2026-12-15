@@ -95,7 +95,13 @@ class EventualKVHostPool:
     """Single-producer mirror. Reads never expose a partially copied version."""
 
     def __init__(
-        self, pool, *, capacity=DEFAULT_QWEN_ROWS, max_pending=32, on_drain=None
+        self,
+        pool,
+        *,
+        capacity=DEFAULT_QWEN_ROWS,
+        max_pending=32,
+        on_drain=None,
+        batch_delay_s=0.2,
     ):
         self.layers = tuple(sorted(pool.full_attention_layer_id_mapping))
         self.ratio = pool.qsa_compress_ratio
@@ -131,7 +137,8 @@ class EventualKVHostPool:
             self._queue = MirrorQueue(
                 self._copy_batch,
                 max_pending=max_pending,
-                batch_size=min(8, max_pending),
+                batch_size=min(4, max_pending),
+                batch_delay_s=batch_delay_s,
             )
         except BaseException:
             for allocated in self._pools.values():
@@ -182,7 +189,9 @@ class EventualKVHostPool:
                 raise BufferError("request exceeds mirror capacity")
             snapshot = torch.stack((slots, positions))
             ready = torch.cuda.current_stream(self.device).record_event()
-            version = self._queue.submit((ready, snapshot))
+            # Flush prefill promptly. Coalesce short decode submissions so
+            # the worker need not launch three all-layer copies per token.
+            version = self._queue.submit((ready, snapshot), flush=slots.numel() > 1)
             self._tokens += slots.numel()
             return version
 

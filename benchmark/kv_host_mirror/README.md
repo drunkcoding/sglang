@@ -22,7 +22,10 @@ are outside this path.
 Use `mirror.host_version` and `mirror.read(layer, version)` to get a ready
 CPU snapshot. A consumer that needs newer data can call `mirror.wait(version)`.
 The producer never calls this fence. A full queue raises `BufferError`
-(default 32 outstanding submissions, batches of up to eight). Capacity is
+(default 32 outstanding submissions, batches of up to four).
+Multi-token prefill, explicit waits and close request an immediate flush.
+The oldest queued decode step triggers a flush after 200 ms at most,
+subject to worker availability. Capacity is
 8192 token rows by default. Queue failures propagate instead of silently
 losing rows. Request retirement joins the worker before either the HiSparse
 mapping or GPU slots can be recycled.
@@ -33,7 +36,9 @@ does not wait on host publication during decode. Each mirrored arm checks
 all K/V and compressed index bytes at retirement and writes one receipt per
 rank in `drained/`. The gate requires complete versions and rank coverage,
 matching output token IDs, and non-increasing median decode wall and CUDA
-forward times. Extend time, observed publication lag and retirement drain time
+forward times. Add `--performance-only` to defer generated token ID comparison
+while retaining workload lengths, host byte checks and both decode gates.
+Extend time, observed publication lag and retirement drain time
 are separate measurements. This gate does not establish end-to-end service
 latency or scheduler-driven restoration of pending QSA and recurrent state.
 

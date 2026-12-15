@@ -1,9 +1,11 @@
 """CPU-only tests for the replay gates."""
 
+import os
 import runpy
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 module = runpy.run_path(str(Path(__file__).with_name("compare.py")))
 compare = module["compare"]
@@ -26,6 +28,29 @@ def sample(stage, seconds):
 
 
 class TestComparison(unittest.TestCase):
+    def test_deterministic_matmul_configuration(self):
+        configure = runpy.run_path(str(Path(__file__).with_name("replay.py")))[
+            "configure_matmul"
+        ]
+        keys = (
+            "SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM",
+            "SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_FALLBACK_VARIANT",
+        )
+        with patch.dict(os.environ, dict.fromkeys(keys, "1")):
+            configure(False)
+            self.assertEqual([os.environ[k] for k in keys], ["1", "1"])
+            configure(True)
+            self.assertEqual([os.environ[k] for k in keys], ["0", "0"])
+
+        pair = [sample(stage, 1) for stage in ("det1", "Bdet")]
+        for record in pair:
+            record["options"]["enable_deterministic_inference"] = True
+            record["invariant_mm"] = "triton"
+        self.assertTrue(compare(pair)["consistent"])
+        pair[1]["invariant_mm"] = "default"
+        with self.assertRaisesRegex(ValueError, "matmul"):
+            compare(pair)
+
     def test_aggregate_denominator(self):
         samples = [
             sample(name, t)

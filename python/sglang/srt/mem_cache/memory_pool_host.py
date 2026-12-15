@@ -47,20 +47,30 @@ if _is_cuda or _is_hip:
         transfer_kv_all_layer_mla,
         transfer_kv_all_layer_mla_lf_pf,
         transfer_kv_direct,
+        transfer_kv_per_layer,
         transfer_kv_per_layer_direct_pf_lf,
         transfer_kv_per_layer_mla,
         transfer_kv_per_layer_mla_pf_lf,
     )
+
+    _fused_kv_backup_available = True
 elif _is_xpu:
     from sglang.srt.mem_cache.pool_host._kvcacheio import (
+        missing_ops as _kvcacheio_missing_ops,
         transfer_kv_all_layer_direct_lf_pf,
         transfer_kv_all_layer_mla,
         transfer_kv_all_layer_mla_lf_pf,
         transfer_kv_direct,
+        transfer_kv_per_layer,
         transfer_kv_per_layer_direct_pf_lf,
         transfer_kv_per_layer_mla,
         transfer_kv_per_layer_mla_pf_lf,
     )
+
+    _fused_kv_backup_available = "transfer_kv_per_layer" not in _kvcacheio_missing_ops
+else:
+    transfer_kv_per_layer = None
+    _fused_kv_backup_available = False
 
 if _is_npu:
     from sgl_kernel_npu.operators.mem_cache import (
@@ -736,20 +746,13 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
                 f"Unsupported V4 paged host layout/backend: {self.layout}/{io_backend}"
             )
 
-    def backup_rows_per_layer(
+    def _validate_backup_rows_per_layer(
         self, host_rows, device_rows, layer_id, source: torch.Tensor | None = None
     ):
-        """Copy one layer's physical page rows from device to host.
+        """Validate one layer's physical page-row backup.
 
-        ``host_rows`` and ``device_rows`` are physical page ROW indices (not
-        token IDs) into the ``layer_first`` layer buffers. This is the reverse
-        of :meth:`load_to_device_per_layer` and issues the native
-        ``transfer_kv_per_layer_mla`` copy without any host gather or sync.
-
-        ``source`` optionally overrides the bound ``device_buffers[layer_id]``
-        with an explicit contiguous 2-D byte row view of the same native
-        device, so factory pools can mirror a fresh same-shape source without
-        mutating ``device_buffers`` or ``device_ptrs``.
+        Returns ``(device_layer, host_layer)`` row storage after applying every
+        guard shared with :meth:`backup_rows_per_layer` and the fused K/V path.
         """
         if self.layout != "layer_first":
             raise ValueError(
@@ -858,6 +861,26 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
                 f"{self.pool_name} backup_rows_per_layer row count mismatch: "
                 f"host={host_rows.numel()}, device={device_rows.numel()}"
             )
+        return device_layer, host_layer
+
+    def backup_rows_per_layer(
+        self, host_rows, device_rows, layer_id, source: torch.Tensor | None = None
+    ):
+        """Copy one layer's physical page rows from device to host.
+
+        ``host_rows`` and ``device_rows`` are physical page ROW indices (not
+        token IDs) into the ``layer_first`` layer buffers. This is the reverse
+        of :meth:`load_to_device_per_layer` and issues the native
+        ``transfer_kv_per_layer_mla`` copy without any host gather or sync.
+
+        ``source`` optionally overrides the bound ``device_buffers[layer_id]``
+        with an explicit contiguous 2-D byte row view of the same native
+        device, so factory pools can mirror a fresh same-shape source without
+        mutating ``device_buffers`` or ``device_ptrs``.
+        """
+        device_layer, host_layer = self._validate_backup_rows_per_layer(
+            host_rows, device_rows, layer_id, source=source
+        )
         if host_rows.numel() == 0:
             return
         transfer_kv_per_layer_mla(
@@ -934,6 +957,59 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
             self.kv_buffer.data_ptr() % page_size_bytes == 0
             and page_bytes % page_size_bytes == 0
         )
+
+
+def backup_kv_rows_per_layer(
+    pool_k,
+    layer_k,
+    source_k,
+    pool_v,
+    layer_v,
+    source_v,
+    host_rows,
+    device_rows,
+) -> bool:
+    """Copy K and V rows with one fused native ``transfer_kv_per_layer``.
+
+    The same row indices address both components, so callers must first prove
+    the pair shares one device-row selection and one single-row host mapping.
+    Both pools run :meth:`DeepSeekV4PagedHostPool._validate_backup_rows_per_layer`,
+    so the fused launch enforces the same guards as ``backup_rows_per_layer``.
+
+    Returns ``False`` without copying when the fused op is unavailable, a pool
+    is not a plain native ``DeepSeekV4PagedHostPool``, or the row widths
+    differ; the caller then keeps the unchanged per-component fallback.
+    """
+    if not _fused_kv_backup_available or transfer_kv_per_layer is None:
+        return False
+    if (
+        type(pool_k) is not DeepSeekV4PagedHostPool
+        or type(pool_v) is not DeepSeekV4PagedHostPool
+    ):
+        return False
+    item_bytes = pool_k.item_bytes
+    if item_bytes != pool_v.item_bytes:
+        return False
+    device_k, host_k = pool_k._validate_backup_rows_per_layer(
+        host_rows, device_rows, layer_k, source=source_k
+    )
+    device_v, host_v = pool_v._validate_backup_rows_per_layer(
+        host_rows, device_rows, layer_v, source=source_v
+    )
+    if device_k.shape[1] != device_v.shape[1] or host_k.shape[1] != host_v.shape[1]:
+        return False
+    if host_rows.numel() == 0:
+        return True
+    transfer_kv_per_layer(
+        src_k=device_k,
+        dst_k=host_k,
+        src_v=device_v,
+        dst_v=host_v,
+        src_indices=device_rows,
+        dst_indices=host_rows,
+        item_size=item_bytes,
+    )
+    return True
 
 
 class DeepSeekV4StateHostPool(HostKVCache):

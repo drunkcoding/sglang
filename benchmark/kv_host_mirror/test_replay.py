@@ -948,3 +948,81 @@ def test_four_gpu_coverage(adp):
     rows[:] = [r for r in rows if r["rank"] != 3]
     with pytest.raises(RuntimeError):
         validate()
+
+
+def test_paired_timing_keeps_setup_and_rejects_unmatched_work():
+    layout = replay._make_layout(4, 1, 2)
+    arms = {}
+    for name in ("a1", "b1", "b2", "a2"):
+        control = name.startswith("a")
+        arms[name] = [
+            dict(row, control=control, forward_ms=10, wall_ms=11 if control else 12)
+            for row in _layout_records(layout, 3)
+        ]
+    metrics = replay._paired_metrics(arms, layout)
+    assert metrics["decode", "forward_ms"] == (10, 10)
+    assert metrics["decode", "wall_ms"] == (11, 12)
+    arms["b1"][0]["wall_ms"] = float("nan")
+    with pytest.raises(RuntimeError, match="invalid paired timer"):
+        replay._paired_metrics(arms, layout)
+    arms["b1"].pop(0)
+    with pytest.raises(RuntimeError, match="unmatched paired workload"):
+        replay._paired_metrics(arms, layout)
+
+
+@pytest.mark.parametrize("extra_wall", [0, 0.001])
+def test_paired_replay_flushes_and_gates_wall_time(monkeypatch, tmp_path, extra_wall):
+    layout = replay._make_layout(4, 1, 2)
+    calls = []
+
+    def generate(engine, requests):
+        arm = requests[0]["rid"].split("/")[0]
+        assert [r["rid"] for r in requests] == [f"{arm}/kv-probe-{i}" for i in range(2)]
+        calls.append(arm)
+        directory = tmp_path / arm
+        directory.mkdir()
+        with (directory / "rank.jsonl").open("w") as log:
+            for row in _layout_records(layout, 3):
+                control = arm.startswith("a")
+                row.update(
+                    rid=f"{arm}/{row['rid']}",
+                    control=control,
+                    forward_ms=10,
+                    wall_ms=11 if control else 11 + extra_wall,
+                )
+                print(json.dumps(row), file=log)
+        assert all(r["sampling_params"]["sampling_seed"] == 42 for r in requests)
+        return [
+            {"meta_info": {"completion_tokens": 3}, "output_ids": [1, 2, 3]}
+            for _ in requests
+        ]
+
+    def flush_cache():
+        calls.append("flush")
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(replay, "_run_requests", generate)
+    args = (
+        SimpleNamespace(flush_cache=flush_cache),
+        tmp_path,
+        layout,
+        list(range(_PROMPT)),
+        {"max_new_tokens": 3},
+        _LAYERS,
+    )
+    if extra_wall:
+        with pytest.raises(RuntimeError, match="latency increased"):
+            replay._run_paired(*args)
+    else:
+        replay._run_paired(*args)
+    assert calls == [
+        "warmup",
+        "flush",
+        "a1",
+        "flush",
+        "b1",
+        "flush",
+        "b2",
+        "flush",
+        "a2",
+    ]

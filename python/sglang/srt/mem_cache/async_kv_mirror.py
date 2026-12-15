@@ -31,6 +31,10 @@ from contextlib import contextmanager
 
 import torch
 
+from sglang.srt.mem_cache.memory_pool_host import (
+    DeepSeekV4PagedHostPool,
+    backup_kv_rows_per_layer,
+)
 from sglang.srt.mem_cache.pool_host.layerwise import LayerwiseHostOwner
 
 __all__ = ["AsyncKVHostPool", "all_layers_hidden"]
@@ -280,6 +284,41 @@ class AsyncKVHostPool:
     def _producer_stream(self):
         return torch.cuda.current_stream(self._device)
 
+    def _fused_kv_action_pair(self, layer, components):
+        """Return ``(k_action, v_action)`` when one native K/V launch is safe.
+
+        Only a decode single-row mapping is fused: identical ``device_rows``
+        objects, identical one-entry host-row tuples, plain native pools and
+        equal row widths.  Anything else (including longer extend mappings)
+        takes the unchanged per-component path.
+        """
+        if len(components) != 2:
+            return None
+        comp_a, comp_b = components
+        if not ((comp_a == "k" and comp_b == "v") or (comp_a == "v" and comp_b == "k")):
+            return None
+        actions = self._actions.get(layer)
+        if not actions or "k" not in actions or "v" not in actions:
+            return None
+        action_k = actions["k"]
+        action_v = actions["v"]
+        if action_k.device_rows is not action_v.device_rows:
+            return None
+        host_k = action_k.host_rows_cpu
+        host_v = action_v.host_rows_cpu
+        # Decode maps one row; comparing single-entry tuples keeps extend off
+        # this path without repeated large tuple comparisons.
+        if len(host_k) != 1 or len(host_v) != 1 or host_k != host_v:
+            return None
+        if (
+            type(action_k.pool) is not DeepSeekV4PagedHostPool
+            or type(action_v.pool) is not DeepSeekV4PagedHostPool
+        ):
+            return None
+        if action_k.pool.item_bytes != action_v.pool.item_bytes:
+            return None
+        return action_k, action_v
+
     def _enqueue_copy(self, layer, components):
         """Queue native row copies for ``components`` on the single copy stream."""
         with torch.cuda.stream(self._copy_stream):
@@ -290,6 +329,22 @@ class AsyncKVHostPool:
                 action.source.record_stream(self._copy_stream)
                 if action.source_override is not None:
                     action.source_override.record_stream(self._copy_stream)
+            fused = self._fused_kv_action_pair(layer, components)
+            if fused is not None:
+                action_k, action_v = fused
+                if backup_kv_rows_per_layer(
+                    action_k.pool,
+                    action_k.host_layer,
+                    action_k.source_override,
+                    action_v.pool,
+                    action_v.host_layer,
+                    action_v.source_override,
+                    action_k.host_rows,
+                    action_k.device_rows,
+                ):
+                    return
+            for comp in components:
+                action = self._actions[layer][comp]
                 action.pool.backup_rows_per_layer(
                     action.host_rows,
                     action.device_rows,
@@ -462,8 +517,7 @@ class AsyncKVHostPool:
         """
         with self._lock:
             return {
-                layer: dict(values)
-                for layer, values in self._compressed_timing.items()
+                layer: dict(values) for layer, values in self._compressed_timing.items()
             }
 
     def read(self, layer):

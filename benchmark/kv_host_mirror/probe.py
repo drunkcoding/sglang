@@ -14,6 +14,7 @@ import functools
 import json
 import math
 import os
+import time
 import weakref
 from collections.abc import Mapping
 
@@ -616,11 +617,23 @@ def observe_forward(fn):
 
             start = torch.cuda.Event(enable_timing=True)
             end = torch.cuda.Event(enable_timing=True)
-            if os.environ.get("KV_PROBE_CONTROL") == "1":
+            control = os.environ.get("KV_PROBE_CONTROL") == "1"
+            if os.environ.get("KV_PROBE_PAIRED") == "1":
+                arm, sep, _ = str(request_id).partition("/")
+                if not sep or arm not in ("warmup", "a1", "b1", "b2", "a2"):
+                    raise _unsupported("invalid paired replay request")
+                probe_dir = os.path.join(probe_dir, arm)
+                control = arm.startswith("a")
+
+            # Include planning and completion in wall time. Readback checks and
+            # JSON serialization are diagnostic work outside both intervals.
+            wall_start = time.perf_counter()
+            if control:
                 start.record()
                 output = fn(*args, **kwargs)
                 end.record()
                 end.synchronize()
+                wall_ms = (time.perf_counter() - wall_start) * 1000
                 _log_jsonl(
                     probe_dir,
                     dict(
@@ -630,6 +643,7 @@ def observe_forward(fn):
                         phase=phase,
                         tokens=int(slots.numel()),
                         control=True,
+                        wall_ms=wall_ms,
                         forward_ms=start.elapsed_time(end),
                     ),
                 )
@@ -640,6 +654,7 @@ def observe_forward(fn):
                 state, request_id, req_pool_idx, generation, pool, plan
             )
 
+            setup_ms = (time.perf_counter() - wall_start) * 1000
             previous = getattr(batch, "kv_host_mirror", _MISSING)
             try:
                 batch.kv_host_mirror = mirror
@@ -650,6 +665,7 @@ def observe_forward(fn):
                     raise _unsupported("CUDA graph execution")
                 slack = mirror.finish()
                 end.synchronize()
+                wall_ms = (time.perf_counter() - wall_start) * 1000
             finally:
                 if previous is _MISSING:
                     try:
@@ -693,6 +709,8 @@ def observe_forward(fn):
                 "rid": request_id,
                 "step": step,
                 "phase": phase,
+                "setup_ms": setup_ms,
+                "wall_ms": wall_ms,
                 "forward_ms": start.elapsed_time(end),
                 "slack_ms": {
                     str(layer): float(slack[layer]) for layer in expected_layers

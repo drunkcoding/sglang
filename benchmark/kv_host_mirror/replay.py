@@ -17,8 +17,9 @@ another group are allowed), decode steps equal to that group's
 ``completion_tokens - 1`` with exact prompt and decode token totals, chunked
 prefill extend tokens summing to the prompt size with no extend after decode,
 exact attention-local rank mapping, and correct routing/request identity
-without mixing group ids. Missing or misrouted probe data fails the run. No
-warmup request is issued or measured.
+without mixing group ids. Missing or misrouted probe data fails the run. By default
+there is no warmup. --paired runs a mirror warmup and a control/mirror/mirror/
+control sequence on the same engine with a cache flush between requests.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import asyncio
 import json
 import math
 import os
+import statistics
 from pathlib import Path
 
 _RANKS = 8
@@ -112,6 +114,7 @@ def _parse_args(argv=None):
         action="store_true",
         help="Time the same model without KV publication",
     )
+    parser.add_argument("--paired", action="store_true", help="Run a warm ABBA pair")
     parser.add_argument("--model-dir", required=True)
     parser.add_argument("--tokenizer-dir", required=True)
     parser.add_argument("--request-file", required=True)
@@ -128,6 +131,8 @@ def _parse_args(argv=None):
         help="Attention-DP groups over the selected TP cell (1, 2, 4 or 8).",
     )
     args = parser.parse_args(argv)
+    if args.paired and (args.control or args.model != "qwen"):
+        parser.error("--paired requires Qwen4 and cannot be combined with --control")
     _layout_from_args(args)
     return args
 
@@ -742,12 +747,82 @@ def _completion_tokens(result, group):
     )
 
 
+def _paired_metrics(arms, layout):
+    """Require matching work and count every rank in each measured arm."""
+    samples = {}
+    expected_keys = None
+    for arm in ("a1", "b1", "b2", "a2"):
+        rows = sorted(arms[arm], key=lambda r: (r["rank"], r["step"]))
+        keys = [(r["rank"], r["phase"], r["tokens"]) for r in rows]
+        if expected_keys is not None and keys != expected_keys:
+            raise RuntimeError(f"unmatched paired workload in {arm}")
+        expected_keys = keys
+        if len({(r["rank"], r["step"]) for r in rows}) != len(rows):
+            raise RuntimeError(f"duplicate paired step in {arm}")
+        for r in rows:
+            _check_identity(r, layout, r["rank"])
+            control = arm.startswith("a")
+            if bool(r.get("control")) != control:
+                raise RuntimeError("wrong paired arm")
+            for metric in ("forward_ms", "wall_ms"):
+                value = r[metric]
+                if not 0 < value < math.inf:
+                    raise RuntimeError("invalid paired timer")
+                samples.setdefault((r["phase"], metric, control), []).append(value)
+    return {
+        (phase, metric): tuple(
+            statistics.median(samples[phase, metric, control])
+            for control in (True, False)
+        )
+        for phase in _PHASES
+        for metric in ("forward_ms", "wall_ms")
+    }
+
+
+def _run_paired(engine, probe_dir, layout, input_ids, params, layers):
+    arms = {}
+    outputs = {}
+    params = dict(params, sampling_seed=42)
+    for arm in ("warmup", "a1", "b1", "b2", "a2"):
+        if arm != "warmup" and not engine.flush_cache().success:
+            raise RuntimeError("cache flush failed between paired requests")
+        requests = _probe_requests(input_ids, params, layout.groups)
+        for req in requests:
+            req["rid"] = f"{arm}/{req['rid']}"
+        results = _run_requests(engine, requests)
+        lengths = [_completion_tokens(r, i) for i, r in enumerate(results)]
+        if lengths != [params["max_new_tokens"]] * layout.groups:
+            raise RuntimeError(f"incomplete paired generation in {arm}")
+        outputs[arm] = [r["output_ids"] for r in results]
+        if [len(ids) for ids in outputs[arm]] != lengths:
+            raise RuntimeError("missing paired output tokens")
+        rows = _read_records(probe_dir / arm)
+        for row in rows:
+            prefix, sep, rid = row["rid"].partition("/")
+            if not sep or prefix != arm:
+                raise RuntimeError("misrouted paired request")
+            row["rid"] = rid
+        arms[arm] = rows
+
+    # Keep all arms for diagnosis even if a layer missed its deadline.
+    for arm in ("warmup", "b1", "b2"):
+        _validate(arms[arm], layers, len(input_ids), lengths, layout=layout)
+    if any(outputs[arm] != outputs["a1"] for arm in ("b1", "b2", "a2")):
+        raise RuntimeError("paired output token sequences differ")
+    metrics = _paired_metrics(arms, layout)
+    for (phase, metric), (base, mirror) in metrics.items():
+        print("KV_PAIR", phase, metric, base, mirror, flush=True)
+    if any(mirror > base for base, mirror in metrics.values()):
+        raise RuntimeError("paired median latency increased")
+
+
 def main(argv=None):
     args = _parse_args(argv)
     layout = _layout_from_args(args)
     probe_dir = _fresh_probe_dir(args.probe_dir or os.environ.get("KV_PROBE_DIR"))
     os.environ["KV_PROBE_DIR"] = str(probe_dir)
     os.environ["KV_PROBE_CONTROL"] = "1" if args.control else "0"
+    os.environ["KV_PROBE_PAIRED"] = "1" if args.paired else "0"
     body = _load_body(args.request_file)
     expected_layers = _load_expected_layers(args.model, args.model_dir)
 
@@ -763,6 +838,10 @@ def main(argv=None):
     }
     engine = sgl.Engine(**_config(args))
     try:
+        if args.paired:
+            return _run_paired(
+                engine, probe_dir, layout, input_ids, sampling_params, expected_layers
+            )
         requests = _probe_requests(input_ids, sampling_params, layout.groups)
         results = _run_requests(engine, requests)
         completions = [

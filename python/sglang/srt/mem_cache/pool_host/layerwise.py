@@ -712,6 +712,9 @@ class LayerwiseHostOwner:
 
         actions = {}
         host_tensor_cache = {}
+        # Separate K/V pools can map one decode slot to the same host row.
+        # Scope the immutable index snapshot to this step and this selection.
+        single_row_indices = {}
         for item in entries:
             layer, comp = item["layer"], item["comp"]
             pool, host_layer = active[(layer, comp)]
@@ -728,9 +731,15 @@ class LayerwiseHostOwner:
                 unique_host_rows = tuple(
                     int(state.host_for_row[row]) for row in selection.unique_rows
                 )
-                host_rows = torch.tensor(
-                    unique_host_rows, dtype=torch.int64, device=self._device
-                )
+                single = len(unique_host_rows) == 1
+                row_key = (id(selection), unique_host_rows)
+                host_rows = single_row_indices.get(row_key) if single else None
+                if host_rows is None:
+                    host_rows = torch.tensor(
+                        unique_host_rows, dtype=torch.int64, device=self._device
+                    )
+                    if single:
+                        single_row_indices[row_key] = host_rows
                 cached = (host_rows_cpu, host_rows)
                 host_tensor_cache[cache_key] = cached
             host_rows_cpu, host_rows = cached

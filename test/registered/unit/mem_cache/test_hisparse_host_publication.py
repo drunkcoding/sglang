@@ -7,6 +7,8 @@ CUDA and the kvcacheio kernel are available.
 
 import threading
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 
@@ -204,6 +206,96 @@ class TestV4PagedHostBackupGuards(CustomTestCase):
         with self.assertRaisesRegex(ValueError, "host layer 1"):
             pool.backup_rows_per_layer(None, None, 1)
 
+    def test_validation_helper_applies_backup_guards(self):
+        pool, _, _ = _make_pool(layer_num=2)
+        pool.data_refs[1] = pool.data_refs[1][:, :8]
+        with self.assertRaisesRegex(ValueError, "host layer 1"):
+            pool._validate_backup_rows_per_layer(None, None, 1)
+        pool.layout = "page_first"
+        with self.assertRaisesRegex(ValueError, "layer_first"):
+            pool._validate_backup_rows_per_layer(None, None, 0)
+
+
+class TestFusedKVBackupGuardsCpu(CustomTestCase):
+    def _pair(self, pool_k, pool_v, device_k, device_v, host_k, host_v):
+        action_k = SimpleNamespace(
+            pool=pool_k, device_rows=device_k, host_rows_cpu=host_k
+        )
+        action_v = SimpleNamespace(
+            pool=pool_v, device_rows=device_v, host_rows_cpu=host_v
+        )
+        mirror = AsyncKVHostPool.__new__(AsyncKVHostPool)
+        mirror._actions = {0: {"k": action_k, "v": action_v}}
+        return mirror, (action_k, action_v)
+
+    def test_matching_single_row_kv_fuses_in_either_order(self):
+        pool, _, _ = _make_pool(item_bytes=16)
+        rows = object()
+        mirror, pair = self._pair(pool, pool, rows, rows, (3,), (3,))
+        self.assertEqual(mirror._fused_kv_action_pair(0, ["k", "v"]), pair)
+        self.assertEqual(mirror._fused_kv_action_pair(0, ["v", "k"]), pair)
+
+    def test_rejects_components_beyond_k_and_v(self):
+        pool, _, _ = _make_pool(item_bytes=16)
+        rows = object()
+        mirror, _ = self._pair(pool, pool, rows, rows, (3,), (3,))
+        mirror._actions[0]["index"] = SimpleNamespace()
+        for components in (["k", "v", "index"], ["k"], ["kv", "v"], []):
+            with self.subTest(components=components):
+                self.assertIsNone(mirror._fused_kv_action_pair(0, components))
+
+    def test_divergent_device_mapping_falls_back(self):
+        pool, _, _ = _make_pool(item_bytes=16)
+        device_k = torch.tensor([4], dtype=torch.int64)
+        device_v = torch.tensor([4], dtype=torch.int64)
+        mirror, _ = self._pair(pool, pool, device_k, device_v, (3,), (3,))
+        self.assertIsNone(mirror._fused_kv_action_pair(0, ["k", "v"]))
+
+    def test_divergent_host_mapping_falls_back(self):
+        pool, _, _ = _make_pool(item_bytes=16)
+        rows = object()
+        mirror, _ = self._pair(pool, pool, rows, rows, (0,), (1,))
+        self.assertIsNone(mirror._fused_kv_action_pair(0, ["k", "v"]))
+
+    def test_multi_row_extend_mapping_falls_back(self):
+        pool, _, _ = _make_pool(item_bytes=16)
+        rows = object()
+        mirror, _ = self._pair(pool, pool, rows, rows, (0, 1), (0, 1))
+        self.assertIsNone(mirror._fused_kv_action_pair(0, ["k", "v"]))
+        large = tuple(range(512))
+        mirror, _ = self._pair(pool, pool, rows, rows, large, large)
+        self.assertIsNone(mirror._fused_kv_action_pair(0, ["k", "v"]))
+
+    def test_rejects_unsupported_pools_and_width_mismatch(self):
+        narrow, _, _ = _make_pool(item_bytes=16)
+        wide, _, _ = _make_pool(item_bytes=32)
+        rows = object()
+        for pool_k, pool_v in (
+            (narrow, wide),
+            (narrow, SimpleNamespace(item_bytes=16)),
+        ):
+            with self.subTest(pool_k=type(pool_k), pool_v=type(pool_v)):
+                mirror, _ = self._pair(pool_k, pool_v, rows, rows, (3,), (3,))
+                self.assertIsNone(mirror._fused_kv_action_pair(0, ["k", "v"]))
+
+    def test_native_helper_declines_non_native_or_mismatched_widths(self):
+        narrow, _, _ = _make_pool(item_bytes=16)
+        wide, _, _ = _make_pool(item_bytes=32)
+        native = memory_pool_host.backup_kv_rows_per_layer
+        self.assertFalse(native(narrow, 0, None, wide, 0, None, None, None))
+        self.assertFalse(
+            native(
+                narrow,
+                0,
+                None,
+                SimpleNamespace(item_bytes=16),
+                0,
+                None,
+                None,
+                None,
+            )
+        )
+
 
 @unittest.skipUnless(
     torch.cuda.is_available()
@@ -362,6 +454,106 @@ class TestExplicitNativeBindingCuda(CustomTestCase):
         self.assertIs(pool.device_buffers, buffers)
         for after, before in zip(pool.device_buffers, buffers_before):
             self.assertIs(after, before)
+
+
+@unittest.skipUnless(
+    torch.cuda.is_available()
+    and getattr(memory_pool_host, "transfer_kv_per_layer", None) is not None
+    and getattr(memory_pool_host, "transfer_kv_per_layer_mla", None) is not None,
+    "requires CUDA and the sgl_kernel kvcacheio ops",
+)
+class TestFusedKVBackupCuda(CustomTestCase):
+    def _sources(self):
+        src_k = torch.arange(24, dtype=torch.float32, device="cuda").reshape(6, 4)
+        src_v = torch.arange(24, 48, dtype=torch.float32, device="cuda").reshape(6, 4)
+        return src_k, src_v
+
+    def _run_with_spies(self, mirror, layer=0):
+        calls = []
+        real_kv = memory_pool_host.transfer_kv_per_layer
+        real_mla = memory_pool_host.transfer_kv_per_layer_mla
+
+        def spy_kv(*args, **kwargs):
+            calls.append("kv")
+            return real_kv(*args, **kwargs)
+
+        def spy_mla(*args, **kwargs):
+            calls.append("mla")
+            return real_mla(*args, **kwargs)
+
+        with patch.object(
+            memory_pool_host, "transfer_kv_per_layer", spy_kv
+        ), patch.object(memory_pool_host, "transfer_kv_per_layer_mla", spy_mla):
+            mirror.publish(layer)
+            mirror.mark_layer_end(layer)
+            mirror.finish()
+        return calls
+
+    def test_validation_returns_native_layer_storage(self):
+        src_k, src_v = self._sources()
+        pool = _make_explicit_single_row_pool([src_k, src_v])
+        device_rows = torch.tensor([4], dtype=torch.int64, device="cuda")
+        host_rows = torch.tensor([2], dtype=torch.int64, device="cuda")
+        device_layer, host_layer = pool._validate_backup_rows_per_layer(
+            host_rows, device_rows, 1
+        )
+        self.assertIs(device_layer, pool.device_buffers[1])
+        self.assertIs(host_layer, pool.data_refs[1])
+
+    def test_kv_decode_backup_uses_one_fused_launch(self):
+        src_k, src_v = self._sources()
+        pool = _make_explicit_single_row_pool([src_k, src_v])
+        idx = torch.tensor([4], dtype=torch.int64, device="cuda")
+        plan = {0: {"k": (src_k, idx), "v": (src_v, idx)}}
+        bindings = {0: {"k": (pool, 0), "v": (pool, 1)}}
+        mirror = AsyncKVHostPool(plan, bindings=bindings)
+        self.addCleanup(mirror.close)
+        self.assertIsNotNone(mirror._fused_kv_action_pair(0, ["k", "v"]))
+        calls = self._run_with_spies(mirror)
+        self.assertEqual(calls, ["kv"])
+        with mirror.read(0) as outputs:
+            torch.testing.assert_close(outputs["k"], src_k.index_select(0, idx).cpu())
+            torch.testing.assert_close(outputs["v"], src_v.index_select(0, idx).cpu())
+
+    def test_divergent_host_rows_fall_back_to_per_layer_launches(self):
+        src_k, src_v = self._sources()
+        pool_k = _make_explicit_single_row_pool([src_k])
+        pool_v = _make_explicit_single_row_pool([src_v])
+        reserved = pool_v.alloc(1)
+        self.assertEqual(reserved.tolist(), [0])
+        idx = torch.tensor([4], dtype=torch.int64, device="cuda")
+        plan = {0: {"k": (src_k, idx), "v": (src_v, idx)}}
+        bindings = {0: {"k": (pool_k, 0), "v": (pool_v, 0)}}
+        mirror = AsyncKVHostPool(plan, bindings=bindings)
+        self.addCleanup(mirror.close)
+        actions = mirror._actions[0]
+        self.assertIs(actions["k"].device_rows, actions["v"].device_rows)
+        self.assertEqual(actions["k"].host_rows_cpu, (0,))
+        self.assertEqual(actions["v"].host_rows_cpu, (1,))
+        self.assertIsNone(mirror._fused_kv_action_pair(0, ["k", "v"]))
+        calls = self._run_with_spies(mirror)
+        self.assertEqual(calls, ["mla", "mla"])
+        with mirror.read(0) as outputs:
+            torch.testing.assert_close(outputs["k"], src_k.index_select(0, idx).cpu())
+            torch.testing.assert_close(outputs["v"], src_v.index_select(0, idx).cpu())
+
+    def test_separate_device_row_tensors_fall_back(self):
+        src_k, src_v = self._sources()
+        pool = _make_explicit_single_row_pool([src_k, src_v])
+        idx_k = torch.tensor([4], dtype=torch.int64, device="cuda")
+        idx_v = torch.tensor([4], dtype=torch.int64, device="cuda")
+        plan = {0: {"k": (src_k, idx_k), "v": (src_v, idx_v)}}
+        bindings = {0: {"k": (pool, 0), "v": (pool, 1)}}
+        mirror = AsyncKVHostPool(plan, bindings=bindings)
+        self.addCleanup(mirror.close)
+        actions = mirror._actions[0]
+        self.assertIsNot(actions["k"].device_rows, actions["v"].device_rows)
+        self.assertIsNone(mirror._fused_kv_action_pair(0, ["k", "v"]))
+        calls = self._run_with_spies(mirror)
+        self.assertEqual(calls, ["mla", "mla"])
+        with mirror.read(0) as outputs:
+            torch.testing.assert_close(outputs["k"], src_k.index_select(0, idx_k).cpu())
+            torch.testing.assert_close(outputs["v"], src_v.index_select(0, idx_v).cpu())
 
 
 class TestLayerwiseSelections(CustomTestCase):

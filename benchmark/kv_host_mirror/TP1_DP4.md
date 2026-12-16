@@ -49,3 +49,22 @@ For each decode record, entry lag is submitted − 1 − ready_before.
 Retirement copy_batches contains pairs of token count and worker time in
 nanoseconds, including stream waits and synchronization, excluding queue
 residence. Separate prefill and the final short batch from full batches.
+
+## Real request sampling
+
+Use the stock Qwen4 chat template. The captured API's `medium` effort maps
+to `low` locally, with thinking still enabled. Requests that disable thinking
+leave the effort unset. Replay uses the original messages, temperature and
+top-p without setting a per-request seed. The engine receives token IDs
+directly, so this measures decode and does not include HTTP or chat serving.
+
+For fixed-window ABBA, replace the greedy and deterministic flags in the
+command above with `--performance-only --real-request-indices 0 1 2 3`.
+Each zero-based JSONL index corresponds to a separate window in order.
+Random continuations can differ between arms. Final Host bytes are checked
+against the actual GPU state for each request.
+
+For an independent Mirror-on retirement check, remove both length flags
+and use `--paired --performance-only --natural-completion --real-request-indices 67 1290`.
+This retains the original max_tokens and runs until the model stops or
+reaches that limit. Natural completion is not an ABBA latency measurement.

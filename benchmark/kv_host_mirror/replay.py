@@ -311,6 +311,14 @@ def _load_expected_layers(model, model_dir):
     return expected
 
 
+def _qwen_effort(body):
+    # The captured API's medium tier corresponds to native Qwen4 low.
+    if not body.get("thinking_enabled", False):
+        return None
+    effort = body.get("reasoning_effort")
+    return "low" if effort == "medium" else effort
+
+
 def _encode_request(model, tok, body):
     if model == "qwen":
         return list(
@@ -320,7 +328,7 @@ def _encode_request(model, tok, body):
                 add_generation_prompt=True,
                 return_dict=False,
                 enable_thinking=bool(body.get("thinking_enabled", False)),
-                reasoning_effort="high",
+                reasoning_effort=_qwen_effort(body),
             )
         )
     from sglang.srt.parser.deepseek_recipe_renderer import DeepSeekRecipe
@@ -1162,23 +1170,7 @@ def _real_input(tok, body, window):
         != ("medium" if body["thinking_enabled"] else None)
     ):
         raise ValueError("expected a Qwen4 medium or non-thinking request")
-    template = tok.chat_template
-    allowed = "('xhigh', 'high', 'low', 'off')"
-    if allowed in template:
-        template = template.replace(
-            allowed, "('xhigh', 'high', 'medium', 'low', 'off')"
-        )
-    ids = list(
-        tok.apply_chat_template(
-            body["messages"],
-            chat_template=template,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=False,
-            enable_thinking=body["thinking_enabled"],
-            reasoning_effort=body.get("reasoning_effort"),
-        )
-    )
+    ids = _encode_request("qwen", tok, body)
     limit = _positive_int(body["max_tokens"], "max_tokens")
     if window is not None and not 2 <= window <= limit:
         raise ValueError("invalid measurement window")
@@ -1209,6 +1201,8 @@ def _real_replay(args, tok, layout, root, layers, engine_cls):
             len(ids),
             params,
             bodies[idx].get("reasoning_effort", "off"),
+            "effective",
+            _qwen_effort(bodies[idx]) or "off",
             flush=True,
         )
     config = _config(args)

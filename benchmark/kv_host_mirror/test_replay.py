@@ -1283,7 +1283,7 @@ def test_count_only_default_is_scoped_to_tp1_attention_dp4(monkeypatch):
         probe._batch_four(widths)
 
 
-def test_real_sampling_keeps_medium_and_original_limit():
+def test_real_sampling_maps_medium_to_native_low_and_keeps_original_limit():
     messages = [{"role": "user", "content": "sample"}]
     body = dict(
         model="qwen4-35b-a3b",
@@ -1298,8 +1298,8 @@ def test_real_sampling_keeps_medium_and_original_limit():
 
     def encode(actual, **kwargs):
         assert actual == messages and kwargs["enable_thinking"]
-        assert kwargs["reasoning_effort"] == "medium"
-        assert "'medium'" in kwargs["chat_template"]
+        assert kwargs["reasoning_effort"] == "low"
+        assert "chat_template" not in kwargs
         return [1, 2, 3]
 
     tok = SimpleNamespace(
@@ -1312,6 +1312,7 @@ def test_real_sampling_keeps_medium_and_original_limit():
         )
     with pytest.raises(ValueError):
         replay._real_input(tok, body, 65537)
+    assert body["reasoning_effort"] == "medium"
     assert "medium" not in tok.chat_template
 
 

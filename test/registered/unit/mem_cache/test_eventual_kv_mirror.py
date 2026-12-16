@@ -188,6 +188,34 @@ class TestEventualKVHostPoolCuda(CustomTestCase):
         with self.assertRaisesRegex(RuntimeError, "closed"):
             pool.read(3, 3)
 
+    def test_decode_staging_reuse_and_snapshot_ownership(self):
+        qwen = _qwen_pool()
+        pool = EventualKVHostPool(qwen, capacity=12)
+        self.addCleanup(pool.close)
+        self.assertEqual(pool._queue._batch_delay_s, 0)
+        self.assertTrue(pool._pools["k"].dense)
+        for pos, dtype in enumerate([torch.int32, torch.int64] * 2):
+            slots = torch.tensor([4 + pos], dtype=dtype, device="cuda")
+            version = pool.submit(
+                slots, torch.tensor([pos], dtype=dtype, device="cuda")
+            )
+            slots.zero_()
+            pool.wait(version)
+            snapshot = pool.read(3, version)
+            snapshot["k"].zero_()
+            self.assertTrue(
+                torch.equal(
+                    _bits(pool.read(3, version)["k"]),
+                    _bits(qwen.full_kv_pool.k_buffer[0][4 : 5 + pos]),
+                )
+            )
+        self.assertTrue(
+            torch.equal(
+                _bits(pool.read(3, version)["index"]),
+                _bits(qwen.qsa_compressed_k_buffer_pool[0][1:2]),
+            )
+        )
+
     def test_asymmetric_value_width_uses_separate_pool(self):
         qwen = _qwen_pool()
         qwen.full_kv_pool.v_buffer = [_rows((40, 2, 8), 3000 * i) for i in range(2)]

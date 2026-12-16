@@ -1134,7 +1134,7 @@ def test_decode_reuses_extend_identity_without_reading_device_row():
         probe._request_target(runner, batch, extend_target=target)
 
 
-@pytest.mark.parametrize("extra", [0.0, 0.01])
+@pytest.mark.parametrize("extra", [0.0, 0.00099, 0.001, 0.01])
 def test_performance_only_defers_output_comparison_but_checks_decode(
     tmp_path, monkeypatch, extra
 ):
@@ -1198,7 +1198,7 @@ def test_performance_only_defers_output_comparison_but_checks_decode(
             performance_only=True,
         )
 
-    if extra:
+    if extra >= 0.001:
         with pytest.raises(RuntimeError, match="latency increased"):
             run()
     else:

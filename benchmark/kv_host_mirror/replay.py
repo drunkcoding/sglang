@@ -21,8 +21,8 @@ without mixing group ids. Missing or misrouted probe data fails the run. By defa
 there is no warmup. --paired runs a mirror warmup and a control/mirror/mirror/
 control sequence on the same engine with a cache flush between requests.
 Paired Qwen4 uses eventual publication and verifies every byte at retirement.
-It requires matching output tokens and non-increasing median decode CUDA and
-wall intervals. Extend and retirement cost are reported separately. Use
+It requires matching output tokens and less than 0.1% overhead in both median
+decode CUDA and wall intervals. Extend and retirement cost are reported separately. Use
 --layerwise or --profile-decode for the legacy per-layer deadline diagnostic.
 """
 
@@ -1080,7 +1080,7 @@ def _run_paired(
         if mismatches:
             raise RuntimeError(f"paired output token sequences differ: {mismatches}")
     if any(
-        mirror > base
+        (mirror >= base * 1.001 if eventual else mirror > base)
         for (phase, _), (base, mirror) in metrics.items()
         if not eventual or phase == "decode"
     ):

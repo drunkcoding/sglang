@@ -850,6 +850,12 @@ def _verify_eventual(mirror, pool, probe_dir, rank, rid):
             layers=sorted(reference),
             verified=True,
             drain_ms=mirror.drain_ms,
+            copy_batches=mirror.copy_batches,
+            row_bytes={
+                k: v.pool.item_bytes * v.pool.layer_num
+                for k, v in mirror._pools.items()
+            },
+            ratio=mirror.ratio,
         ),
     )
 
@@ -987,7 +993,16 @@ def observe_forward(fn):
                 native = runner.token_to_kv_pool
 
                 def factory():
-                    return EventualKVHostPool(
+                    class TimedPool(EventualKVHostPool):
+                        def _copy_batch(self, batch):
+                            begin = time.perf_counter_ns()
+                            super()._copy_batch(batch)
+                            elapsed = time.perf_counter_ns() - begin
+                            self.copy_batches.append(
+                                (sum(s.shape[1] for _, s in batch), elapsed)
+                            )
+
+                    instance = TimedPool(
                         native,
                         on_drain=functools.partial(
                             _verify_eventual,
@@ -998,6 +1013,9 @@ def observe_forward(fn):
                         ),
                     )
 
+                    instance.copy_batches = []
+                    return instance
+
                 mirror = _ensure_mirror(
                     state,
                     request_id,
@@ -1007,6 +1025,7 @@ def observe_forward(fn):
                     None,
                     eventual_factory=factory,
                 )
+                ready_before = mirror.host_version
                 before = mirror.submitted_version
                 start.record()
                 output = run_forward(*args, **kwargs)
@@ -1029,6 +1048,7 @@ def observe_forward(fn):
                         forward_ms=start.elapsed_time(end),
                         submitted=before + 1,
                         ready=mirror.host_version,
+                        ready_before=ready_before,
                     ),
                 )
                 return output

@@ -48,6 +48,9 @@ class _AppendPool:
             reserved = self.pool.alloc_paged_token_slots(
                 self.table, self.lens, 0, 0, capacity
             )
+            # Fresh private pools normally allocate a dense prefix. Keep
+            # the indexed fallback for fragmented HiSparse reservations.
+            self.dense = torch.equal(reserved, torch.arange(capacity))
             self.dest = reserved.to(first.device)
         except BaseException:
             self.close()
@@ -76,7 +79,11 @@ class _AppendPool:
         # Return independent CPU storage so read results survive pool teardown.
         source = self.sources[layer]
         storage = self.pool.data_refs[layer]
-        data = storage.index_select(0, self.table[0, :count])
+        data = (
+            storage[:count].clone()
+            if self.dense
+            else storage.index_select(0, self.table[0, :count])
+        )
         return data.view(source.dtype).reshape((count,) + tuple(source.shape[1:]))
 
     def close(self):
@@ -102,7 +109,7 @@ class EventualKVHostPool:
         capacity=DEFAULT_QWEN_ROWS,
         max_pending=32,
         on_drain=None,
-        batch_delay_s=0.2,
+        batch_delay_s=0.0,
     ):
         self.layers = tuple(sorted(pool.full_attention_layer_id_mapping))
         self.ratio = pool.qsa_compress_ratio
@@ -132,6 +139,12 @@ class EventualKVHostPool:
         self._capacity = capacity
         self._tokens = 0
         self._prefix = [(0, 0)]
+        # One consumer owns this staging area. Reuse pinned storage for the
+        # decode metadata instead of allocating pageable CPU tensors per step.
+        self._decode_meta = {
+            dtype: torch.empty((2, 1), dtype=dtype, pin_memory=True)
+            for dtype in (torch.int32, torch.int64)
+        }
         self._pools = {}
         try:
             for name, sources in groups.items():
@@ -198,8 +211,8 @@ class EventualKVHostPool:
                 raise BufferError("request exceeds mirror capacity")
             snapshot = torch.stack((slots, positions))
             ready = torch.cuda.current_stream(self.device).record_event()
-            # Flush prefill promptly. Coalesce short decode submissions so
-            # the worker need not launch three all-layer copies per token.
+            # Dispatch decode immediately unless coalescing was opted into.
+            # Prefill always bypasses the coalescing timer.
             version = self._queue.submit((ready, snapshot), flush=slots.numel() > 1)
             self._tokens += slots.numel()
             return version
@@ -217,7 +230,13 @@ class EventualKVHostPool:
                     if len(batch) == 1
                     else torch.cat([s for _, s in batch], dim=1)
                 )
-                slots, positions = packed.cpu().tolist()
+                if packed.shape[1] == 1:
+                    meta = self._decode_meta[packed.dtype]
+                    meta.copy_(packed, non_blocking=True)
+                    self._stream.synchronize()
+                    slots, positions = meta.tolist()
+                else:
+                    slots, positions = packed.cpu().tolist()
                 device_rows = packed[0].long()
                 total, compressed = self._prefix[-1]
                 if positions != list(range(total, total + len(slots))):

@@ -1281,3 +1281,47 @@ def test_count_only_default_is_scoped_to_tp1_attention_dp4(monkeypatch):
     monkeypatch.setenv("KV_PROBE_BATCH_FOUR", "invalid")
     with pytest.raises(ValueError, match="KV_PROBE_BATCH_FOUR"):
         probe._batch_four(widths)
+
+
+def test_real_sampling_keeps_medium_and_original_limit():
+    messages = [{"role": "user", "content": "sample"}]
+    body = dict(
+        model="qwen4-35b-a3b",
+        stream=False,
+        messages=messages,
+        thinking_enabled=True,
+        reasoning_effort="medium",
+        max_tokens=65536,
+        temperature=1.0,
+        top_p=0.95,
+    )
+
+    def encode(actual, **kwargs):
+        assert actual == messages and kwargs["enable_thinking"]
+        assert kwargs["reasoning_effort"] == "medium"
+        assert "'medium'" in kwargs["chat_template"]
+        return [1, 2, 3]
+
+    tok = SimpleNamespace(
+        chat_template="('xhigh', 'high', 'low', 'off')", apply_chat_template=encode
+    )
+    for n in (None, 64):
+        assert replay._real_input(tok, body, n) == (
+            [1, 2, 3],
+            dict(temperature=1.0, top_p=0.95, max_new_tokens=n or 65536),
+        )
+    with pytest.raises(ValueError):
+        replay._real_input(tok, body, 65537)
+    assert "medium" not in tok.chat_template
+
+
+def test_real_replay_rejects_greedy_and_inconsistent_windows():
+    cli = _CLI + ["--paired", "--performance-only", "--real-request-indices", "0"]
+    assert replay._parse_args(cli + ["--natural-completion"]).natural_completion
+    for extra in (
+        ["--greedy"],
+        ["--repeat-new-tokens", "64"],
+        ["--real-request-indices", "-1"],
+    ):
+        with pytest.raises(SystemExit):
+            replay._parse_args(cli + extra)

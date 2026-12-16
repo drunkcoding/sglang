@@ -153,6 +153,17 @@ def _parse_args(argv=None):
     parser.add_argument("--tokenizer-dir", required=True)
     parser.add_argument("--request-file", required=True)
     parser.add_argument(
+        "--real-request-indices",
+        nargs="+",
+        type=int,
+        help="Zero-based Qwen JSONL rows for non-greedy, unseeded performance replay",
+    )
+    parser.add_argument(
+        "--natural-completion",
+        action="store_true",
+        help="Use the original output limit and check Host retirement without a latency gate",
+    )
+    parser.add_argument(
         "--probe-dir",
         default=None,
         help="Fresh probe log directory (defaults to $KV_PROBE_DIR).",
@@ -171,6 +182,17 @@ def _parse_args(argv=None):
         help="Attention-DP groups over the selected TP cell (1, 2, 4 or 8).",
     )
     args = parser.parse_args(argv)
+    if args.natural_completion and not args.real_request_indices:
+        parser.error("--natural-completion needs --real-request-indices")
+    if args.real_request_indices and (
+        not args.performance_only
+        or min(args.real_request_indices) < 0
+        or args.natural_completion
+        and (len(args.real_request_indices) != 1 or args.repeat_new_tokens)
+        or not args.natural_completion
+        and len(args.real_request_indices) != 1 + len(args.repeat_new_tokens or [])
+    ):
+        parser.error("real requests require --performance-only and one index per round")
     if args.repeat_new_tokens and (
         not args.paired
         or args.profile_decode
@@ -1000,10 +1022,12 @@ def _run_paired(
     profile_decode=False,
     eventual=False,
     performance_only=False,
+    seed=42,
 ):
     arms = {}
     outputs = {}
-    params = dict(params, sampling_seed=42)
+    if seed is not None:
+        params = dict(params, sampling_seed=seed)
     sequence = ("warmup", "a1", "b1", "b2", "a2")
     if profile_decode:
         sequence += ("profile",)
@@ -1090,9 +1114,18 @@ def _run_paired(
 def _repeat_paired(
     engine, root, layout, inputs, params, layers, lengths, performance_only
 ):
+    cases = [
+        (inputs, dict(params, max_new_tokens=n))
+        for n in [params["max_new_tokens"], *lengths]
+    ]
+    return _paired_cases(engine, root, layout, layers, cases, performance_only)
+
+
+def _paired_cases(engine, root, layout, layers, cases, performance_only, *, seed=42):
     """Keep each ABBA verdict, including regressions, in its own directory."""
     failures = []
-    for i, length in enumerate([params["max_new_tokens"], *lengths]):
+    for i, (inputs, params) in enumerate(cases):
+        length = params["max_new_tokens"]
         if i and not engine.flush_cache().success:
             raise RuntimeError("cache flush failed between ABBA rounds")
         directory = root / f"round-{i}-{length}"
@@ -1104,10 +1137,11 @@ def _repeat_paired(
                 root,
                 layout,
                 inputs,
-                dict(params, max_new_tokens=length),
+                params,
                 layers,
                 eventual=True,
                 performance_only=performance_only,
+                seed=seed,
             )
         except _LatencyRegression:
             failures.append(i)
@@ -1117,6 +1151,92 @@ def _repeat_paired(
         raise _LatencyRegression(
             f"paired median latency increased in rounds {failures}"
         )
+
+
+def _real_input(tok, body, window):
+    if (
+        body["model"] != "qwen4-35b-a3b"
+        or body["stream"] is not False
+        or not body["thinking_enabled"]
+        or body["reasoning_effort"] != "medium"
+    ):
+        raise ValueError("expected a non-streaming Qwen4 medium thinking request")
+    template = tok.chat_template
+    allowed = "('xhigh', 'high', 'low', 'off')"
+    if allowed in template:
+        template = template.replace(
+            allowed, "('xhigh', 'high', 'medium', 'low', 'off')"
+        )
+    ids = list(
+        tok.apply_chat_template(
+            body["messages"],
+            chat_template=template,
+            tokenize=True,
+            add_generation_prompt=True,
+            return_dict=False,
+            enable_thinking=body["thinking_enabled"],
+            reasoning_effort=body["reasoning_effort"],
+        )
+    )
+    limit = _positive_int(body["max_tokens"], "max_tokens")
+    if window is not None and not 2 <= window <= limit:
+        raise ValueError("invalid measurement window")
+    return ids, dict(
+        temperature=body["temperature"],
+        top_p=body["top_p"],
+        max_new_tokens=limit if window is None else window,
+    )
+
+
+def _real_replay(args, tok, layout, root, layers, engine_cls):
+    indices = args.real_request_indices
+    selected = set(indices)
+    with open(args.request_file, encoding="utf-8") as f:
+        bodies = {
+            i: json.loads(line)["body"] for i, line in enumerate(f) if i in selected
+        }
+    windows = (
+        [None]
+        if args.natural_completion
+        else [args.max_new_tokens, *(args.repeat_new_tokens or [])]
+    )
+    cases = [_real_input(tok, bodies[i], n) for i, n in zip(indices, windows)]
+    for idx, (ids, params) in zip(indices, cases):
+        print("KV_REAL", idx, len(ids), params, "medium", flush=True)
+    config = _config(args)
+    config.pop("random_seed", None)
+    if args.natural_completion:
+        config["context_length"] = 73728
+    engine = engine_cls(**config)
+    try:
+        if not args.natural_completion:
+            return _paired_cases(engine, root, layout, layers, cases, True, seed=None)
+        ids, params = cases[0]
+        requests = _probe_requests(ids, params, layout.groups)
+        for req in requests:
+            req["rid"] = "b1/" + req["rid"]
+        results = _run_requests(engine, requests)
+        lengths = [_completion_tokens(r, g) for g, r in enumerate(results)]
+        rows = _read_records(root / "b1")
+        for row in rows:
+            row["rid"] = row["rid"].removeprefix("b1/")
+        _validate_eventual(
+            rows,
+            _read_records(root / "b1" / "drained"),
+            layout,
+            layers,
+            len(ids),
+            lengths,
+            "b1",
+        )
+        print(
+            "KV_NATURAL",
+            lengths,
+            [r["meta_info"]["finish_reason"]["type"] for r in results],
+            flush=True,
+        )
+    finally:
+        engine.shutdown()
 
 
 def main(argv=None):
@@ -1137,6 +1257,8 @@ def main(argv=None):
     from transformers import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(args.tokenizer_dir, trust_remote_code=False)
+    if args.real_request_indices:
+        return _real_replay(args, tok, layout, probe_dir, expected_layers, sgl.Engine)
     input_ids = _encode_request(args.model, tok, body)
     sampling_params = {
         "max_new_tokens": args.max_new_tokens,

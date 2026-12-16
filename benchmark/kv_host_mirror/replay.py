@@ -188,7 +188,7 @@ def _parse_args(argv=None):
         not args.performance_only
         or min(args.real_request_indices) < 0
         or args.natural_completion
-        and (len(args.real_request_indices) != 1 or args.repeat_new_tokens)
+        and args.repeat_new_tokens
         or not args.natural_completion
         and len(args.real_request_indices) != 1 + len(args.repeat_new_tokens or [])
     ):
@@ -1157,10 +1157,11 @@ def _real_input(tok, body, window):
     if (
         body["model"] != "qwen4-35b-a3b"
         or body["stream"] is not False
-        or not body["thinking_enabled"]
-        or body["reasoning_effort"] != "medium"
+        or not isinstance(body["thinking_enabled"], bool)
+        or body.get("reasoning_effort")
+        != ("medium" if body["thinking_enabled"] else None)
     ):
-        raise ValueError("expected a non-streaming Qwen4 medium thinking request")
+        raise ValueError("expected a Qwen4 medium or non-thinking request")
     template = tok.chat_template
     allowed = "('xhigh', 'high', 'low', 'off')"
     if allowed in template:
@@ -1175,7 +1176,7 @@ def _real_input(tok, body, window):
             add_generation_prompt=True,
             return_dict=False,
             enable_thinking=body["thinking_enabled"],
-            reasoning_effort=body["reasoning_effort"],
+            reasoning_effort=body.get("reasoning_effort"),
         )
     )
     limit = _positive_int(body["max_tokens"], "max_tokens")
@@ -1196,45 +1197,59 @@ def _real_replay(args, tok, layout, root, layers, engine_cls):
             i: json.loads(line)["body"] for i, line in enumerate(f) if i in selected
         }
     windows = (
-        [None]
+        [None] * len(indices)
         if args.natural_completion
         else [args.max_new_tokens, *(args.repeat_new_tokens or [])]
     )
     cases = [_real_input(tok, bodies[i], n) for i, n in zip(indices, windows)]
     for idx, (ids, params) in zip(indices, cases):
-        print("KV_REAL", idx, len(ids), params, "medium", flush=True)
+        print(
+            "KV_REAL",
+            idx,
+            len(ids),
+            params,
+            bodies[idx].get("reasoning_effort", "off"),
+            flush=True,
+        )
     config = _config(args)
     config.pop("random_seed", None)
     if args.natural_completion:
-        config["context_length"] = 73728
+        config["context_length"] = max(
+            8192,
+            max(len(ids) + params["max_new_tokens"] for ids, params in cases) + 256,
+        )
+        os.environ["KV_PROBE_NATURAL_ROWS"] = str(config["context_length"])
     engine = engine_cls(**config)
     try:
         if not args.natural_completion:
             return _paired_cases(engine, root, layout, layers, cases, True, seed=None)
-        ids, params = cases[0]
-        requests = _probe_requests(ids, params, layout.groups)
-        for req in requests:
-            req["rid"] = "b1/" + req["rid"]
-        results = _run_requests(engine, requests)
-        lengths = [_completion_tokens(r, g) for g, r in enumerate(results)]
-        rows = _read_records(root / "b1")
-        for row in rows:
-            row["rid"] = row["rid"].removeprefix("b1/")
-        _validate_eventual(
-            rows,
-            _read_records(root / "b1" / "drained"),
-            layout,
-            layers,
-            len(ids),
-            lengths,
-            "b1",
-        )
-        print(
-            "KV_NATURAL",
-            lengths,
-            [r["meta_info"]["finish_reason"]["type"] for r in results],
-            flush=True,
-        )
+        for i, (ids, params) in enumerate(cases):
+            if i and not engine.flush_cache().success:
+                raise RuntimeError("cache flush failed between natural requests")
+            requests = _probe_requests(ids, params, layout.groups)
+            for req in requests:
+                req["rid"] = "b1/" + req["rid"]
+            results = _run_requests(engine, requests)
+            lengths = [_completion_tokens(r, g) for g, r in enumerate(results)]
+            rows = _read_records(root / "b1")
+            for row in rows:
+                row["rid"] = row["rid"].removeprefix("b1/")
+            _validate_eventual(
+                rows,
+                _read_records(root / "b1" / "drained"),
+                layout,
+                layers,
+                len(ids),
+                lengths,
+                "b1",
+            )
+            print(
+                "KV_NATURAL",
+                lengths,
+                [r["meta_info"]["finish_reason"]["type"] for r in results],
+                flush=True,
+            )
+            (root / "b1").rename(root / f"natural-{i}")
     finally:
         engine.shutdown()
 
@@ -1250,6 +1265,7 @@ def main(argv=None):
     eventual = args.paired and not (args.layerwise or args.profile_decode)
     os.environ["KV_PROBE_EVENTUAL"] = "1" if eventual else "0"
     os.environ["KV_PROBE_CANONICAL_QSA"] = "1" if args.canonical_qsa else "0"
+    os.environ.pop("KV_PROBE_NATURAL_ROWS", None)
     body = _load_body(args.request_file)
     expected_layers = _load_expected_layers(args.model, args.model_dir)
 

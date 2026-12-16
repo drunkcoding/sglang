@@ -1014,6 +1014,7 @@ def observe_forward(fn):
 
                     instance = TimedPool(
                         native,
+                        capacity=int(os.environ.get("KV_PROBE_NATURAL_ROWS", "8192")),
                         coalesce_until_full=_batch_four(parallel_info["widths"]),
                         on_drain=functools.partial(
                             _verify_eventual,

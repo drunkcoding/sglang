@@ -1325,3 +1325,24 @@ def test_real_replay_rejects_greedy_and_inconsistent_windows():
     ):
         with pytest.raises(SystemExit):
             replay._parse_args(cli + extra)
+
+
+def test_real_non_thinking_request_keeps_effort_unset():
+    def encode(messages, **kwargs):
+        assert kwargs["enable_thinking"] is False
+        assert kwargs["reasoning_effort"] is None
+        return [1]
+
+    body = dict(
+        model="qwen4-35b-a3b",
+        messages=[],
+        stream=False,
+        thinking_enabled=False,
+        max_tokens=65536,
+        temperature=1.0,
+        top_p=0.95,
+    )
+    tok = SimpleNamespace(chat_template="native", apply_chat_template=encode)
+    assert replay._real_input(tok, body, None)[1]["max_new_tokens"] == 65536
+    with pytest.raises(ValueError):
+        replay._real_input(tok, dict(body, reasoning_effort="medium"), None)

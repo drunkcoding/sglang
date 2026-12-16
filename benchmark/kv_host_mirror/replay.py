@@ -1227,13 +1227,17 @@ def _real_replay(args, tok, layout, root, layers, engine_cls):
             if i and not engine.flush_cache().success:
                 raise RuntimeError("cache flush failed between natural requests")
             requests = _probe_requests(ids, params, layout.groups)
+            # Keep the probe arm stable but never reuse a retired request ID.
+            prefix = f"b1/natural-{i}"
             for req in requests:
-                req["rid"] = "b1/" + req["rid"]
+                req["rid"] = f"{prefix}/{req['rid']}"
             results = _run_requests(engine, requests)
             lengths = [_completion_tokens(r, g) for g, r in enumerate(results)]
             rows = _read_records(root / "b1")
             for row in rows:
-                row["rid"] = row["rid"].removeprefix("b1/")
+                if not row["rid"].startswith(prefix + "/"):
+                    raise RuntimeError("misrouted natural replay request")
+                row["rid"] = row["rid"].removeprefix(prefix + "/")
             _validate_eventual(
                 rows,
                 _read_records(root / "b1" / "drained"),
@@ -1241,7 +1245,7 @@ def _real_replay(args, tok, layout, root, layers, engine_cls):
                 layers,
                 len(ids),
                 lengths,
-                "b1",
+                prefix,
             )
             print(
                 "KV_NATURAL",

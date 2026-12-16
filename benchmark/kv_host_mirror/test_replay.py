@@ -1346,3 +1346,52 @@ def test_real_non_thinking_request_keeps_effort_unset():
     assert replay._real_input(tok, body, None)[1]["max_new_tokens"] == 65536
     with pytest.raises(ValueError):
         replay._real_input(tok, dict(body, reasoning_effort="medium"), None)
+
+
+def test_natural_consecutive_requests_have_distinct_ids(tmp_path, monkeypatch):
+    path = tmp_path / "in.jsonl"
+    path.write_text('{"body":{}}\n')
+    args = replay._parse_args(
+        _CLI
+        + [
+            "--paired",
+            "--performance-only",
+            "--natural-completion",
+            "--real-request-indices",
+            "0",
+            "0",
+        ]
+    )
+    args.request_file = str(path)
+    seen = []
+
+    def run(engine, requests):
+        rid = requests[0]["rid"]
+        seen.append(rid)
+        (tmp_path / "b1").mkdir()
+        return [
+            dict(meta_info=dict(completion_tokens=2, finish_reason={"type": "stop"}))
+        ]
+
+    def check(rows, receipts, layout, layers, n, lengths, prefix):
+        assert seen[-1] == prefix + "/kv-probe-0"
+        assert rows[0]["rid"] == "kv-probe-0"
+
+    monkeypatch.setattr(
+        replay, "_real_input", lambda *a: ([1], dict(max_new_tokens=65536))
+    )
+    monkeypatch.setattr(replay, "_run_requests", run)
+    monkeypatch.setattr(replay, "_read_records", lambda path: [dict(rid=seen[-1])])
+    monkeypatch.setattr(replay, "_validate_eventual", check)
+    monkeypatch.setenv("KV_PROBE_NATURAL_ROWS", "8192")
+    replay._real_replay(
+        args,
+        None,
+        replay._make_layout(4, 1, 1),
+        tmp_path,
+        set(),
+        lambda **kw: SimpleNamespace(
+            flush_cache=lambda: SimpleNamespace(success=True), shutdown=lambda: None
+        ),
+    )
+    assert len(set(seen)) == 2

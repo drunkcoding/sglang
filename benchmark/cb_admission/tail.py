@@ -129,7 +129,7 @@ def main():
         [requests[i] for i in corpus.PILOT.values()], tokenizer
     )
     prompts = dict(zip(corpus.PILOT, encoded))
-    ref = json.loads(Path(os.environ["CB_REFERENCE"]).read_text())["requests"]
+    ref = corpus.load_reference(os.environ["CB_REFERENCE"], effort)
     if not all(digest(x) == ref[k]["input_hash"] for k, x in prompts.items()):
         raise RuntimeError("Input hash mismatch")
     indices = functools.reduce(operator.iadd, select(requests), [])

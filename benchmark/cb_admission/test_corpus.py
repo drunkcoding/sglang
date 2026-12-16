@@ -1,13 +1,44 @@
 """Validate request coverage and pooled metrics without a model."""
 
+import json
 import runpy
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 c = runpy.run_path(str(Path(__file__).with_name("corpus.py")))
 
 
 class TestCorpus(unittest.TestCase):
+    def test_medium_is_low_without_probing_or_fallback(self):
+        tok = Mock()
+        tok.apply_chat_template.return_value = [1]
+        body = dict(
+            thinking_enabled=True, reasoning_effort="medium", messages=[], max_tokens=2
+        )
+        rows = [dict(body=body), dict(body=dict(body, thinking_enabled=False))]
+        self.assertEqual(c["encode"](rows, tok), ([[1], [1]], "low"))
+        first, second = tok.apply_chat_template.call_args_list
+        self.assertEqual(first.kwargs["reasoning_effort"], "low")
+        self.assertFalse(second.kwargs["enable_thinking"])
+        self.assertNotIn("reasoning_effort", second.kwargs)
+        self.assertEqual(body["reasoning_effort"], "medium")
+        tok.apply_chat_template.side_effect = ValueError("unsupported effort")
+        with self.assertRaisesRegex(ValueError, "unsupported effort"):
+            c["encode"](rows, tok)
+        self.assertEqual(tok.apply_chat_template.call_count, 3)
+
+    def test_reference_effort(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "det1.json"
+            for value in ("high", None):
+                path.write_text(json.dumps(dict(effort=value, requests={})))
+                with self.assertRaisesRegex(ValueError, "Regenerate"):
+                    c["load_reference"](path, "low")
+            path.write_text(json.dumps(dict(effort="low", requests={})))
+            self.assertEqual(c["load_reference"](path, "low"), {})
+
     def test_coverage_and_rates(self):
         rows = [
             dict(
@@ -30,7 +61,7 @@ class TestCorpus(unittest.TestCase):
             dict(
                 stage=k,
                 source=c["SOURCE"],
-                effort="medium",
+                effort="low",
                 inputs_hash="fixed",
                 concurrency=192,
                 requests=1361,

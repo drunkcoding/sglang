@@ -9,6 +9,7 @@ from pathlib import Path
 
 SOURCE = "532cdccda184b9fd88a80a8bd949cd3ff32f0ec97a4f0980fd1436f92d3a5bea"
 COUNT = 1361
+MEDIUM_EFFORT = "low"
 # Full prompts, including all three non-thinking requests.
 PILOT = dict(anchor=0, small=67, a=1, b=2, large=405, warm=829)
 CONCURRENCY = 192
@@ -29,38 +30,48 @@ def load(path):
     return rows
 
 
-def encode(rows, tokenizer):
-    from jinja2.exceptions import TemplateError
+def effective_effort(body):
+    if not body.get("thinking_enabled", False):
+        return None
+    effort = body.get("reasoning_effort")
+    return MEDIUM_EFFORT if effort == "medium" else effort
 
-    def render(body, effort):
-        kwargs = dict(enable_thinking=body["thinking_enabled"])
-        if effort is not None:
-            kwargs["reasoning_effort"] = effort
-        return list(
-            tokenizer.apply_chat_template(
-                body["messages"],
-                tokenize=True,
-                add_generation_prompt=True,
-                return_dict=False,
-                **kwargs,
-            )
+
+def render(body, tokenizer):
+    thinking = bool(body.get("thinking_enabled", False))
+    kwargs = {"enable_thinking": thinking}
+    effort = effective_effort(body)
+    if effort is not None:
+        kwargs["reasoning_effort"] = effort
+    return list(
+        tokenizer.apply_chat_template(
+            body["messages"],
+            tokenize=True,
+            add_generation_prompt=True,
+            return_dict=False,
+            **kwargs,
         )
+    )
 
-    effort = "medium"
-    try:
-        render(rows[0]["body"], effort)
-    except (ValueError, TemplateError) as exc:
-        if not any(k in str(exc).lower() for k in ("effort", "medium")):
-            raise
-        effort = "high"
+
+def load_reference(path, effort):
+    record = json.loads(Path(path).read_text())
+    if record.get("effort") != effort:
+        raise ValueError(f"Regenerate det1.json with reasoning effort {effort}")
+    return record["requests"]
+
+
+def encode(rows, tokenizer):
     inputs = []
     for row in rows:
         body = row["body"]
-        ids = render(body, effort if body.get("reasoning_effort") == "medium" else None)
+        ids = render(body, tokenizer)
         if not ids or len(ids) + body["max_tokens"] > CONTEXT:
             raise ValueError("Request outside context budget")
         inputs.append(ids)
-    return inputs, effort
+    efforts = {effective_effort(row["body"]) for row in rows}
+    efforts.discard(None)
+    return inputs, next(iter(efforts), None) if len(efforts) <= 1 else "mixed"
 
 
 def digest(ids):

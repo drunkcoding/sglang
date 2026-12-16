@@ -56,7 +56,7 @@ def main():
         rows, AutoTokenizer.from_pretrained(tokenizer, trust_remote_code=False)
     )
     prompts = dict(zip(corpus.PILOT, encoded))
-    ref = json.loads(Path(os.environ["CB_REFERENCE"]).read_text())["requests"]
+    ref = corpus.load_reference(os.environ["CB_REFERENCE"], effort)
     if not all(digest(x) == ref[k]["input_hash"] for k, x in prompts.items()):
         raise RuntimeError("Prompt identity mismatch")
     print("EFFORT", effort, flush=True)

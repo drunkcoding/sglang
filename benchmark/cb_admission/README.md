@@ -9,7 +9,7 @@ bash benchmark/cb_admission/cpu.sh
 
 ## GPU protocol
 
-Use a reserved four-GPU runner with Qwen4-35B-A3B BF16 and an SGLang-compatible environment. Set `CB_MODEL`, `CB_TOKENIZER` and `CB_REQUESTS` to absolute paths. The JSONL input needs a first row with `body.messages` rendering to 4096–7499 tokens. Use a new private results directory. The replay uses high reasoning effort and prompt slices, so it is an adapted functional workload. Keep token IDs and request files private.
+Use a reserved four-GPU runner with Qwen4-35B-A3B BF16 and an SGLang-compatible environment. Set `CB_MODEL`, `CB_TOKENIZER` and `CB_REQUESTS` to absolute paths. The JSONL input needs a first row with `body.messages` rendering to 4096–7499 tokens. Use a new private results directory. The replay maps medium reasoning effort to low and uses prompt slices, so it is an adapted functional workload. Keep token IDs and request files private.
 
 ```bash
 benchmark/cb_admission/sequence.sh benchmark/cb_admission/launch.sh "$PWD/cb-results"
@@ -41,7 +41,7 @@ Use the same reserved environment and variables, pointing `CB_REQUESTS` to the o
 benchmark/cb_admission/corpus.sh benchmark/cb_admission/launch.sh "$PWD/corpus-results"
 ```
 
-The driver checks SHA256, unique IDs and request count. It passes whole message lists to the tokenizer. It tries medium reasoning first and falls back to high if the template rejects the effort. Three non-thinking rows retain thinking disabled. The selected effort is reported. All stages use TP4 BF16, deterministic inference, invariant Triton matmul, an 81,920-token context and a running cap of 192.
+The driver checks SHA256, unique IDs and request count. It passes whole message lists to the tokenizer. It explicitly maps the source medium reasoning effort to low. A template that rejects low fails the run. Generate a fresh sample det1.json before running the capacity, recovery, knee or tail checks. Older high-effort and unlabelled references are rejected. Three non-thinking rows retain thinking disabled. The selected effort is reported. All stages use TP4 BF16, deterministic inference, invariant Triton matmul, an 81,920-token context and a running cap of 192.
 
 First compare six complete prompts (zero-based rows 0, 67, 1, 2, 405 and 829) with the fixed greedy output lengths above across two independent controls and a B pilot. This is a repeatability check on a sample. Each fresh engine warms on that same six-request schedule and flushes its request cache.
 

@@ -51,21 +51,13 @@ def model_check(model):
 
 
 def inputs(tokenizer, requests):
+    import corpus
     from transformers import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(tokenizer, trust_remote_code=False)
     with open(requests) as f:
         body = json.loads(next(line for line in f if line.strip()))["body"]
-    ids = list(
-        tok.apply_chat_template(
-            body["messages"],
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=False,
-            enable_thinking=bool(body.get("thinking_enabled", False)),
-            reasoning_effort="high",
-        )
-    )
+    ids = corpus.render(body, tok)
     assert 4096 <= len(ids) < 7500
     return {
         "anchor": ids,
@@ -74,7 +66,7 @@ def inputs(tokenizer, requests):
         "b": ids[1500:1756],
         "large": ids[2000:3024],
         "warm": ids[:512] + ids[3300:3556],
-    }
+    }, corpus.effective_effort(body)
 
 
 async def replay(engine, data):
@@ -179,10 +171,10 @@ def main():
     if args.stage == "check":
         model_check(args.model)
         return
+    import corpus
     import sglang as sgl
 
     if args.corpus or args.sample:
-        import corpus
         from transformers import AutoTokenizer
 
         if not args.deterministic:
@@ -202,7 +194,7 @@ def main():
             else {k: prompts[i] for k, i in corpus.PILOT.items()}
         )
     else:
-        data = inputs(args.tokenizer, args.requests)
+        data, effort = inputs(args.tokenizer, args.requests)
     opts = dict(min_prefill_compute_tokens=0)
     if args.stage.startswith("B"):
         opts.update(cb_decode_horizon_tokens=512, min_prefill_compute_tokens=2048)
@@ -270,6 +262,7 @@ def main():
         result = once()
         result.update(
             stage=args.stage,
+            effort=effort,
             invariant_mm="runtime" if args.deterministic else "default",
             options=opts,
             warmup_s=warm["e2e_s"],

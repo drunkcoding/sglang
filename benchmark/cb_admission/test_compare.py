@@ -26,6 +26,13 @@ def sample(stage, seconds):
 
 
 class TestComparison(unittest.TestCase):
+    def test_effort_mismatch(self):
+        first, second = sample("det1", 1), sample("det2", 1)
+        first["effort"] = "low"
+        second["effort"] = "high"
+        with self.assertRaisesRegex(ValueError, "reasoning effort"):
+            compare([first, second])
+
     def test_deterministic_matmul_configuration(self):
         pair = [sample(stage, 1) for stage in ("det1", "Bdet")]
         for record in pair:

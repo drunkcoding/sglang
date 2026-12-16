@@ -14,6 +14,8 @@ def compare(records):
     rows = {}
     for r in records:
         stage = r["stage"]
+        if r.get("effort") != first.get("effort"):
+            raise ValueError("unmatched reasoning effort")
         if stage in rows or set(r["requests"]) != set(LENGTHS):
             raise ValueError("duplicate stage or missing requests")
         det = r["options"].get("enable_deterministic_inference", False)
@@ -56,6 +58,7 @@ def compare(records):
         )
     report = dict(
         reference=first["stage"],
+        effort=first.get("effort"),
         rows=rows,
         first_diff_zero_based=differences,
         consistent=not differences,

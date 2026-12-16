@@ -196,7 +196,7 @@ def main():
         AutoTokenizer.from_pretrained(args.tokenizer, trust_remote_code=False),
     )
     prompts = dict(zip(corpus.PILOT, encoded))
-    ref = json.loads(args.reference.read_text())["requests"]
+    ref = corpus.load_reference(args.reference, effort)
     if not all(digest(x) == ref[k]["input_hash"] for k, x in prompts.items()):
         raise RuntimeError("Input hash mismatch")
     opts = (

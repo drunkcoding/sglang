@@ -427,7 +427,15 @@ def _parallel_info(parallel):
         )
 
     group = attn_dp_rank
+    moe_ranks = {}
+    if moe_ep_size > 1:
+        if _parallel_int(parallel, "moe_dp_size") != 1:
+            raise _unsupported("independent MoE DP")
+        moe_ranks = {
+            key: _parallel_int(parallel, key) for key in ("moe_ep_rank", "moe_tp_rank")
+        }
     return {
+        **moe_ranks,
         "rank": tp_rank,
         "tp_rank": tp_rank,
         "dp_rank": raw_dp_rank,
@@ -1136,13 +1144,7 @@ def observe_forward(fn):
                 early_timing, early_layers
             )
             record = {
-                "rank": parallel_info["rank"],
-                "tp_rank": parallel_info["tp_rank"],
-                "dp_rank": parallel_info["dp_rank"],
-                "attn_dp_rank": parallel_info["attn_dp_rank"],
-                "attn_tp_rank": parallel_info["attn_tp_rank"],
-                "group": parallel_info["group"],
-                "widths": dict(parallel_info["widths"]),
+                **parallel_info,
                 "rid": request_id,
                 "step": step,
                 "phase": phase,

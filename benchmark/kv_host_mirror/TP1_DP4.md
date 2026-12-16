@@ -68,3 +68,20 @@ For an independent Mirror-on retirement check, remove both length flags
 and use `--paired --performance-only --natural-completion --real-request-indices 67 1290`.
 This retains the original max_tokens and runs until the model stops or
 reaches that limit. Natural completion is not an ABBA latency measurement.
+
+## Attention DP × MoE EP matrix
+
+In the instrumented checkout, export MODEL, TOKENIZER, REQUESTS and a
+fresh OUT directory. Run `bash benchmark/kv_host_mirror/run_dp_ep.sh window`
+for fixed-length ABBA and `bash benchmark/kv_host_mirror/run_dp_ep.sh natural`
+for a separate Mirror-on retirement check. The two modes use different
+result names. Each cell has a 250-second timeout and an individual log and
+exit code. A failed cell does not suppress later measurements.
+
+The four-rank cell crosses attention TP4, TP2 × DP2 and TP1 × DP4 with
+MoE EP2 and EP4. Expert groups share the same four ranks as attention.
+MoE TP is 2 or 1 respectively. Both independent replica DP and MoE DP
+remain 1. To replay a single cell add `--ep-size 2` or `--ep-size 4` to the
+Qwen command and choose `--attn-dp-size` separately. The default Qwen EP
+width is 1. Replay checks the actual expert and tensor ranks for every
+measured step and rejects an unexpected parallel layout.

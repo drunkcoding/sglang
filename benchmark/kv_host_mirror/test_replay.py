@@ -1396,3 +1396,51 @@ def test_natural_consecutive_requests_have_distinct_ids(tmp_path, monkeypatch):
         ),
     )
     assert len(set(seen)) == 2
+
+
+@pytest.mark.parametrize("dp", [1, 2, 4])
+@pytest.mark.parametrize("ep", [2, 4])
+def test_qwen_attention_dp_expert_parallel_mesh(dp, ep):
+    args = replay._parse_args(
+        _CLI + ["--world-size", "4", "--attn-dp-size", str(dp), "--ep-size", str(ep)]
+    )
+    layout = replay._layout_from_args(args)
+    cfg = replay._config(args)
+    assert (cfg["tp_size"], cfg["attn_dp_size"], cfg["ep_size"], cfg["dp_size"]) == (
+        4,
+        dp,
+        ep,
+        1,
+    )
+    for rank in range(4):
+        group, local = divmod(rank, 4 // dp)
+        expert, moe_tp = divmod(rank, 4 // ep)
+        parallel = _fake_parallel(
+            4,
+            1,
+            dp,
+            tp_rank=rank,
+            attn_dp_rank=group,
+            attn_tp_rank=local,
+            dp_rank=group if dp > 1 else None,
+            ep_size=ep,
+            moe_dp_size=1,
+            moe_ep_rank=expert,
+            moe_tp_rank=moe_tp,
+        )
+        row = dict(probe._parallel_info(parallel), rid=f"kv-probe-{group}")
+        replay._check_identity(row, layout, rank)
+        for key in ("moe_ep_rank", "moe_tp_rank"):
+            with pytest.raises(RuntimeError, match=key):
+                replay._check_identity(dict(row, **{key: row[key] + 1}), layout, rank)
+        for key in ("moe_ep_size", "ep_size"):
+            with pytest.raises(RuntimeError, match=key):
+                replay._check_identity(
+                    dict(row, widths=dict(row["widths"], **{key: 1})), layout, rank
+                )
+
+
+@pytest.mark.parametrize("ep", [0, -1, 3, 8])
+def test_qwen_rejects_invalid_ep_width(ep):
+    with pytest.raises(RuntimeError, match="ep_size"):
+        replay._parse_args(_CLI + ["--world-size", "4", "--ep-size", str(ep)])

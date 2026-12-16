@@ -67,6 +67,7 @@ class _Layout:
     __slots__ = (
         "tp_size",
         "dp_size",
+        "ep_size",
         "attn_dp_size",
         "attn_tp_size",
         "groups",
@@ -74,9 +75,10 @@ class _Layout:
         "world_ranks",
     )
 
-    def __init__(self, attn_dp_size, world_size):
+    def __init__(self, attn_dp_size, world_size, ep_size):
         self.tp_size = world_size
         self.dp_size = 1
+        self.ep_size = ep_size
         self.attn_dp_size = attn_dp_size
         self.attn_tp_size = world_size // attn_dp_size
         self.groups = attn_dp_size
@@ -84,7 +86,7 @@ class _Layout:
         self.world_ranks = world_size
 
 
-def _make_layout(tp_size=8, dp_size=1, attn_dp_size=1):
+def _make_layout(tp_size=8, dp_size=1, attn_dp_size=1, ep_size=1):
     if isinstance(tp_size, bool) or tp_size not in (4, 8):
         raise RuntimeError(f"invalid layout: tp_size={tp_size!r} must be 4 or 8")
     if isinstance(dp_size, bool) or dp_size != 1:
@@ -99,19 +101,33 @@ def _make_layout(tp_size=8, dp_size=1, attn_dp_size=1):
         )
     if tp_size % attn_dp_size:
         raise RuntimeError("attention groups must divide the world size")
-    return _Layout(attn_dp_size, tp_size)
+    if type(ep_size) is not int or ep_size < 1 or tp_size % ep_size:
+        raise RuntimeError("ep_size must be a positive divisor of the world size")
+    return _Layout(attn_dp_size, tp_size, ep_size)
 
 
 def _layout_from_args(args):
     world = getattr(args, "world_size", _RANKS)
     if world == 4 and args.model != "qwen":
         raise RuntimeError("The four-GPU replay is Qwen4 only")
-    return _make_layout(world, 1, getattr(args, "attn_dp_size", 1))
+    ep = getattr(args, "ep_size", None)
+    if args.model != "qwen":
+        if ep is not None and ep != world:
+            raise RuntimeError("DeepSeek replay requires full expert parallelism")
+        ep = world
+    return _make_layout(
+        world, 1, getattr(args, "attn_dp_size", 1), 1 if ep is None else ep
+    )
 
 
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", choices=("qwen", "deepseek"), required=True)
+    parser.add_argument(
+        "--ep-size",
+        type=int,
+        help="MoE expert parallel width within the TP cell, independent of attention DP",
+    )
     parser.add_argument("--world-size", type=int, choices=(4, 8), default=8)
     parser.add_argument(
         "--control",
@@ -359,6 +375,8 @@ def _config(args):
         disable_overlap_schedule=True,
     )
     if qwen:
+        if layout.ep_size > 1:
+            config["ep_size"] = layout.ep_size
         if getattr(args, "deterministic_inference", False):
             config["enable_deterministic_inference"] = True
         config.update(
@@ -498,15 +516,16 @@ def _check_identity(record, layout, rank):
                 f"rank {rank} widths.{key}={value!r} != {expected_value}"
             )
     for key in ("ep_size", "moe_ep_size"):
-        if key in widths:
-            value = widths[key]
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                raise RuntimeError(f"rank {rank} invalid widths.{key}: {value!r}")
-            if value > layout.tp_size or layout.tp_size % value:
-                raise RuntimeError(
-                    f"rank {rank} widths.{key}={value} does not divide "
-                    f"tp_size={layout.tp_size}"
-                )
+        if _int_field(widths.get(key), f"rank {rank} widths.{key}") != layout.ep_size:
+            raise RuntimeError(f"rank {rank} widths.{key} != {layout.ep_size}")
+    if layout.ep_size > 1:
+        moe_tp = layout.tp_size // layout.ep_size
+        for key, expected in (
+            ("moe_ep_rank", rank // moe_tp),
+            ("moe_tp_rank", rank % moe_tp),
+        ):
+            if _int_field(record.get(key), key) != expected:
+                raise RuntimeError(f"rank {rank} {key} != {expected}")
     expected_group, expected_tp, expected_adp, expected_atp = _identity_expected(
         layout, rank
     )

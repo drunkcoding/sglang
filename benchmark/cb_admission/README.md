@@ -145,3 +145,31 @@ different KV, request and Mamba slots. A nonzero exit names any state
 that failed to round-trip. This diagnostic bypasses model construction
 and does not exercise network transfer or establish support for PD on a
 specific model.
+
+## Closed-cohort decode tail experiment
+
+Use the same input variables as the recovery check and a new CB_OUT.
+Run `bash benchmark/cb_admission/tail.sh B1 A1` with TP4 allocated. The
+launcher inserts the hook only into a temporary runtime copy. The service
+default does not park long requests.
+
+Select 64 distinct records nearest 1,024 historical completion tokens and
+32 nearest 10,240. Each replay uses its complete tokenized prompt and
+the individual recorded completion length as a fixed greedy output budget
+with EOS ignored. These are length replays, not attempts to reproduce
+the original generated content. Both arms use H512, X2048, a context of
+20,480 and 128 request slots. Each warms the same six-prompt schedule
+and flushes the cache. Eight waves of four long and eight short records
+start every 192 output tokens of the first long request. That request
+streams to trigger arrivals. The others return once at completion.
+
+B parks an unfinished row after 1,536 generated tokens without freeing
+its device KV. Once all 96 requests have entered decode and no active
+rows remain, the scheduler resumes all 32 parked rows together. This
+quota is specific to the gap in the selected output length distribution.
+The hook reads progress, never the remaining output length. It may wait
+for a late long request to reach the quota after the last short request
+ends. A uses ordinary mixed decode. Compare first submission to final
+short completion, per-request latency, time parked, complete cohort time,
+output hashes, cached inputs and generated tokens per wall second.
+This controlled experiment is unsuited to an unbounded arrival stream.

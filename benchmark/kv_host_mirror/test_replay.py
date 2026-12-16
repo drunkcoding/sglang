@@ -1268,3 +1268,16 @@ def test_repeat_keeps_first_latency_failure_and_all_arms(tmp_path, monkeypatch):
     assert len(list(tmp_path.glob("round-*/*"))) == 15
     with pytest.raises(SystemExit):
         replay._parse_args(_CLI + ["--repeat-new-tokens", "64"])
+
+
+def test_count_only_default_is_scoped_to_tp1_attention_dp4(monkeypatch):
+    monkeypatch.delenv("KV_PROBE_BATCH_FOUR", raising=False)
+    for tp, dp in [(4, 1), (2, 2), (1, 4), (1, 8), (2, 4)]:
+        widths = dict(attn_tp_size=tp, attn_dp_size=dp)
+        assert probe._batch_four(widths) == ((tp, dp) == (1, 4))
+    for value in ("0", "1"):
+        monkeypatch.setenv("KV_PROBE_BATCH_FOUR", value)
+        assert probe._batch_four(widths) == (value == "1")
+    monkeypatch.setenv("KV_PROBE_BATCH_FOUR", "invalid")
+    with pytest.raises(ValueError, match="KV_PROBE_BATCH_FOUR"):
+        probe._batch_four(widths)

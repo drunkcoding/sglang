@@ -822,6 +822,16 @@ class _ProfileKVHostPool(AsyncKVHostPool):
         )
 
 
+def _batch_four(widths):
+    """Count-only batching is qualified for TP1 x attention DP4 replay."""
+    override = os.environ.get("KV_PROBE_BATCH_FOUR")
+    if override is None:
+        return widths["attn_tp_size"] == 1 and widths["attn_dp_size"] == 4
+    if override not in ("0", "1"):
+        raise ValueError("KV_PROBE_BATCH_FOUR must be 0 or 1")
+    return override == "1"
+
+
 def _verify_eventual(mirror, pool, probe_dir, rank, rid):
     """Check the complete prefix once, at retirement before GPU row reuse."""
     version = mirror.submitted_version
@@ -1004,8 +1014,7 @@ def observe_forward(fn):
 
                     instance = TimedPool(
                         native,
-                        coalesce_until_full=os.environ.get("KV_PROBE_BATCH_FOUR")
-                        == "1",
+                        coalesce_until_full=_batch_four(parallel_info["widths"]),
                         on_drain=functools.partial(
                             _verify_eventual,
                             pool=native,

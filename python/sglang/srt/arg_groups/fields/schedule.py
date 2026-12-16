@@ -300,9 +300,11 @@ class Schedule(msgspec.Struct):
     cb_decode_horizon_tokens: A[
         Optional[int],
         (
-            "Cap predicted decode KV growth per sequence at H tokens on each "
-            "admission pass. Preserves beam group capacity and next-step safety "
-            "checks. This is a lookahead, not a periodic timer or guarantee."
+            "Reserve KV for the next H single-token decode steps per sequence "
+            "at each prefill admission, bounded by remaining generation length. "
+            "Disables priority preemption. Protects colocated standard decode "
+            "from KV exhaustion within this window, not speculative or block "
+            "decoding, external allocations, or steps beyond the window."
         ),
     ] = None
     min_prefill_compute_tokens: A[

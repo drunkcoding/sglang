@@ -124,6 +124,9 @@ class PrefillBudget:
     def ceil_paged_tokens(self, tokens: int) -> int:
         return -(-tokens // self.page_size) * self.page_size
 
+    def reserve_running_windows(self, tokens: int) -> None:
+        """Reserve future decode writes in addition to the full-pool offset."""
+
     def prepare_load_back(
         self,
         *,
@@ -218,6 +221,7 @@ class PrefillBudget:
         self,
         *,
         paged_input: int,
+        is_chunked_continuation: bool = False,
         extend_input_len: int,
         max_new_tokens: int,
         chunk_limit: int | None,
@@ -317,6 +321,11 @@ class SWAPrefillBudget(PrefillBudget):
         super().__init__(*args, **kwargs)
         self.all_swa = all_swa
         self.req_ring = is_swa_req_ring(self.allocator)
+
+    def reserve_running_windows(self, tokens: int) -> None:
+        # A request ring already owns its entire window.
+        if not self.req_ring:
+            self.swa_offset += tokens
 
     def _window_evictable(self) -> int:
         """Evictable tokens of the static pools' one window."""
@@ -480,6 +489,7 @@ class SWAPrefillBudget(PrefillBudget):
         self,
         *,
         paged_input: int,
+        is_chunked_continuation: bool = False,
         extend_input_len: int,
         max_new_tokens: int,
         chunk_limit: int | None,
@@ -491,15 +501,15 @@ class SWAPrefillBudget(PrefillBudget):
     ) -> bool:
         # The window estimate reads the limit only through min(extend, limit),
         # and the extend is already cut to the admitted limit: keep ``chunk_limit``.
-        return (
-            super().can_allocate_prefill(
-                paged_input=paged_input,
-                extend_input_len=extend_input_len,
-                max_new_tokens=max_new_tokens,
-                chunk_limit=chunk_limit,
-                state_slots=state_slots,
-            )
-            and self.swa_tokens(
+        return super().can_allocate_prefill(
+            paged_input=paged_input,
+            extend_input_len=extend_input_len,
+            max_new_tokens=max_new_tokens,
+            chunk_limit=chunk_limit,
+            state_slots=state_slots,
+        ) and (
+            (is_chunked_continuation and self.req_ring)
+            or self.swa_tokens(
                 extend_input_len,
                 max_new_tokens,
                 chunk_limit=chunk_limit,
@@ -598,6 +608,12 @@ class ChainPrefillBudget(PrefillBudget):
             "a budget over a shared memory has no remaining token count; ask "
             "it whether a demand fits"
         )
+
+    def reserve_running_windows(self, tokens: int) -> None:
+        # Only future demand changes. The current forward does not write
+        # these rows, and no future window retirement is assumed.
+        for name in self.window_offsets:
+            self.window_offsets[name] += tokens
 
     def request_demand(
         self,
@@ -1120,6 +1136,7 @@ class ChainPrefillBudget(PrefillBudget):
         self,
         *,
         paged_input: int,
+        is_chunked_continuation: bool = False,
         extend_input_len: int,
         max_new_tokens: int,
         chunk_limit: int | None,

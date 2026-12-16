@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 from array import array
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
@@ -131,18 +132,150 @@ class TestCbComputeBoundAdmissionPrefillAdder(CustomTestCase):
             rid, "", array("q", range(size)), SamplingParams(max_new_tokens=max_new)
         )
 
-    def _adder(self, *, available: int, running_bs: int, rem_chunk: int = 2048):
+    def _adder(
+        self,
+        *,
+        available: int,
+        running_bs: int,
+        rem_chunk: int = 2048,
+        page=1,
+        ratio=1.0,
+        running=None,
+    ):
 
+        tree = self._tree_cache()
+        allocator = self._allocator(available)
+        tree.logical_page_size = allocator.page_size = page
         return PrefillAdder(
-            page_size=1,
-            tree_cache=self._tree_cache(),
-            token_to_kv_pool_allocator=self._allocator(available),
-            running_batch=self._running_batch(running_bs),
-            new_token_ratio=1.0,
+            page_size=page,
+            tree_cache=tree,
+            token_to_kv_pool_allocator=allocator,
+            running_batch=self._running_batch(running_bs)
+            if running is None
+            else running,
+            new_token_ratio=ratio,
             rem_input_tokens=100_000,
             rem_chunk_tokens=rem_chunk,
             num_mixed_decode_tokens=0,
         )
+
+    def test_horizon_ignores_ratio_clip_and_rounds_each_running_row(self):
+        self._override_cb()
+        with patch("sglang.srt.managers.schedule_policy.CLIP_MAX_NEW_TOKENS", 64):
+            adder = self._adder(available=4096, running_bs=2, page=16, ratio=0.01)
+            self.assertEqual(adder.memory_budget.total_offset, 1024)
+            req = self._req(32, max_new=4096)
+            req.init_next_round_input(adder.tree_cache)
+            self.assertEqual(adder._prefill_charge(req)[0], 32 + 16 + 512)
+            req.output_ids.extend([1] * (4096 - 17))
+            self.assertEqual(adder._get_running_request_total_token_offset(req), 32)
+            req.output_ids.extend([1] * 17)
+            self.assertEqual(adder._get_running_request_total_token_offset(req), 0)
+
+    def test_rolling_admission_survives_512_decode_capacity_checks(self):
+        from sglang.srt.mem_cache.allocator.base import BaseTokenToKVPoolAllocator
+
+        self._override_cb()
+        page = 16
+        free = 2544
+        running = self._running_batch(2)
+        for req in running.reqs:
+            req.kv.kv_committed_len = page
+        for index, steps in enumerate((128, 512)):
+            adder = self._adder(
+                available=free, running_bs=0, running=running, page=page, ratio=0.01
+            )
+            req = self._req(32, f"accepted{index}", max_new=4096)
+            req.init_next_round_input(adder.tree_cache)
+            adder.add_one_req(req, False, None)
+            self.assertEqual(adder.can_run_list, [req])
+            if index:
+                # The second candidate fits today's prefill but consumes the
+                # pages needed by the already admitted cohort before step 512.
+                extra = self._req(64, "unsafe", max_new=4096)
+                extra.init_next_round_input(adder.tree_cache)
+                adder.add_one_req(extra, False, None)
+                self.assertEqual(adder.can_run_list, [req])
+            free -= req.extend_len
+            req.kv.kv_committed_len = req.extend_len
+            req.output_ids.append(1)
+            allocator = adder.token_to_kv_pool_allocator
+            allocator.check_decode_capacity.side_effect = partial(
+                BaseTokenToKVPoolAllocator.check_decode_capacity, allocator
+            )
+            running = ScheduleBatch(
+                reqs=[*running.reqs, req],
+                token_to_kv_pool_allocator=allocator,
+                tree_cache=adder.tree_cache,
+                spec_algorithm=Mock(is_none=lambda: True),
+            )
+            for step in range(steps):
+                allocator.available_size.return_value = free
+                self.assertTrue(running.check_decode_mem(), (index, step, free))
+                free -= running.new_tokens_required_next_decode()
+                for row in running.reqs:
+                    row.kv.kv_committed_len += 1
+                    row.output_ids.append(1)
+        self.assertEqual(free, 48)
+
+    def test_final_chunk_and_ignore_eos_cannot_borrow_decode_pages(self):
+        self._override_cb()
+        for path in ("chunk", "ignore_eos"):
+            for available, admit in ((992, False), (1104, True)):
+                with self.subTest(path=path, available=available):
+                    adder = self._adder(
+                        available=available, running_bs=1, page=16, ratio=0.01
+                    )
+                    req = self._req(32, max_new=512)
+                    req.init_next_round_input(adder.tree_cache)
+                    if path == "chunk":
+                        adder.add_chunked_req(req)
+                        self.assertEqual(adder.chunked_req_waits, not admit)
+                    else:
+                        adder.tree_cache.disable = True
+                        req.sampling_params.ignore_eos = True
+                        adder.add_one_req(req, False, None)
+                    self.assertEqual(adder.can_run_list, [req] if admit else [])
+
+    def test_running_window_reserve_respects_preallocated_rings(self):
+        from sglang.srt.mem_cache.allocator.swa import SWATokenToKVPoolAllocator
+        from sglang.srt.mem_cache.prefill_budget import SWAPrefillBudget
+
+        self._override_cb()
+        for ring in (False, True):
+            with self.subTest(ring=ring):
+                tree = self._tree_cache()
+                tree.window_evictable_size.return_value = 0
+                allocator = self._allocator(10000)
+                allocator.mock_add_spec(SWATokenToKVPoolAllocator)
+                allocator.has_window_pool = True
+                allocator.swa_req_ring = ring
+                allocator.swa_available_size.return_value = 1200
+                budget = SWAPrefillBudget(allocator, tree)
+                allocator.create_prefill_budget.side_effect = None
+                allocator.create_prefill_budget.return_value = budget
+                adder = PrefillAdder(
+                    page_size=1,
+                    tree_cache=tree,
+                    token_to_kv_pool_allocator=allocator,
+                    running_batch=self._running_batch(2),
+                    new_token_ratio=0.01,
+                    rem_input_tokens=8192,
+                    rem_chunk_tokens=2048,
+                )
+                self.assertEqual(adder.memory_budget.total_offset, 1024)
+                self.assertEqual(budget.remaining_window_tokens, 1200 if ring else 176)
+
+    def test_horizon_protects_running_rows_from_priority_preemption(self):
+        self._override_cb()
+        adder = self._adder(available=1024, running_bs=1)
+        req = self._req(32, max_new=4096)
+        req.init_next_round_input(adder.tree_cache)
+        req.priority = 100
+        adder.running_batch.reqs[0].priority = 0
+        with patch.object(adder.running_batch, "release_req") as release:
+            self.assertFalse(adder.preempt_to_schedule(req))
+            release.assert_not_called()
 
     def test_running_offset_capped_to_horizon(self):
         self._override_cb(horizon=512, min_x=512)

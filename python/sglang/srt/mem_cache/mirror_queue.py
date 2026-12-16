@@ -32,9 +32,19 @@ class MirrorQueue:
     ``flush=True`` submit or a ``wait(version)`` marks an urgent watermark,
     ``close`` is called, or the deadline anchored to the oldest queued payload
     expires. The default ``batch_delay_s=0.0`` dispatches immediately.
+    With coalesce_until_full, there is no timer or partial-batch wakeup.
+    The owner must wait, flush or close to publish a final short batch.
     """
 
-    def __init__(self, copy_batch, *, max_pending=32, batch_size=8, batch_delay_s=0.0):
+    def __init__(
+        self,
+        copy_batch,
+        *,
+        max_pending=32,
+        batch_size=8,
+        batch_delay_s=0.0,
+        coalesce_until_full=False,
+    ):
         if not callable(copy_batch):
             raise TypeError("copy_batch must be callable")
         if (
@@ -56,6 +66,9 @@ class MirrorQueue:
         batch_delay_s = float(batch_delay_s)
         if not math.isfinite(batch_delay_s) or batch_delay_s < 0.0:
             raise ValueError("batch_delay_s must be a finite non-negative number")
+        if coalesce_until_full and batch_delay_s:
+            raise ValueError("count-only batching cannot use a deadline")
+        self._coalesce_until_full = coalesce_until_full
         self._copy_batch = copy_batch
         self._max_pending = max_pending
         self._batch_size = batch_size
@@ -112,14 +125,15 @@ class MirrorQueue:
             self._submitted_version += 1
             version = self._submitted_version
             self._pending += 1
-            if not self._queue:
+            if self._batch_delay_s and not self._queue:
                 # Anchor the coalescing deadline to the oldest enqueued payload;
                 # later arrivals never restart the clock.
                 self._oldest_enqueue_at = time.monotonic()
             self._queue.append((version, payload))
             if flush and version > self._urgent_version:
                 self._urgent_version = version
-            self._cond.notify_all()
+            if not self._coalesce_until_full or self._batch_ready():
+                self._cond.notify_all()
             return version
 
     def wait(self, version):
@@ -163,6 +177,8 @@ class MirrorQueue:
             return True
         if self._urgent_version >= self._queue[0][0]:
             return True
+        if self._coalesce_until_full:
+            return False
         if self._oldest_enqueue_at is None:
             return True
         return time.monotonic() >= self._oldest_enqueue_at + self._batch_delay_s
@@ -174,7 +190,9 @@ class MirrorQueue:
                     self._cond.wait()
                 if not self._queue:
                     return
-                if self._batch_delay_s > 0:
+                if self._coalesce_until_full:
+                    self._cond.wait_for(self._batch_ready)
+                elif self._batch_delay_s > 0:
                     while not self._batch_ready():
                         timeout = (
                             self._oldest_enqueue_at

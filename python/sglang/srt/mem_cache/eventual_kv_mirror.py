@@ -110,6 +110,7 @@ class EventualKVHostPool:
         max_pending=32,
         on_drain=None,
         batch_delay_s=0.0,
+        coalesce_until_full=False,
     ):
         self.layers = tuple(sorted(pool.full_attention_layer_id_mapping))
         self.ratio = pool.qsa_compress_ratio
@@ -161,6 +162,7 @@ class EventualKVHostPool:
                 max_pending=max_pending,
                 batch_size=min(4, max_pending),
                 batch_delay_s=batch_delay_s,
+                coalesce_until_full=coalesce_until_full,
             )
         except BaseException:
             for allocated in self._pools.values():

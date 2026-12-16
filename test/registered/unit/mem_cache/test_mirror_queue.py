@@ -429,6 +429,34 @@ class TestMirrorQueue(unittest.TestCase):
                 setattr(q, name, 5)
         self.assertEqual((q.submitted_version, q.host_version, q.pending), (0, 0, 0))
 
+    def test_count_only_batch_flush_and_retirement(self):
+        with self.assertRaises(ValueError):
+            MirrorQueue(list, batch_delay_s=0.1, coalesce_until_full=True)
+        batches = []
+        done = threading.Event()
+
+        def copy(items):
+            batches.append(items)
+            done.set()
+
+        q = MirrorQueue(copy, batch_size=4, coalesce_until_full=True)
+        self.addCleanup(q.close)
+        for i in range(3):
+            q.submit(i)
+        self.assertFalse(done.wait(0.05))
+        q.submit(3)
+        self.assertTrue(done.wait(5))  # no consumer wakeup
+        q.wait(4)
+        q.submit(4)
+        q.wait(5)
+        q.submit(5)
+        q.submit(6, flush=True)
+        q.wait(7)
+        q.submit(7)
+        q.close()
+        self.assertEqual(batches, [[0, 1, 2, 3], [4], [5, 6], [7]])
+        self.assertEqual(q.host_version, 8)
+
     def test_batch_delay_groups_until_batch_size(self):
         batches = []
 

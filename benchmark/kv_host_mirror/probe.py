@@ -1004,6 +1004,8 @@ def observe_forward(fn):
 
                     instance = TimedPool(
                         native,
+                        coalesce_until_full=os.environ.get("KV_PROBE_BATCH_FOUR")
+                        == "1",
                         on_drain=functools.partial(
                             _verify_eventual,
                             pool=native,

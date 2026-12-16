@@ -111,3 +111,17 @@ hits, 3,072 decoded row steps, overlapping requests, and evidence that
 the scheduler held back at least one request. A completed run provides
 evidence for this fixed mix. It cannot establish safety for other allocators
 or for requests that continue beyond the reserved horizon.
+
+## Forced recovery check
+
+Set `CB_OUT` to an empty absolute directory and provide the same input
+environment and reference as above. Run `bash benchmark/cb_admission/recovery.sh`
+in the target runtime. The first two fresh engines use two complete inputs
+and 48 greedy output tokens. The second enables the existing forced
+retraction hook at forward 32. Both leave H and X unset. Require a positive
+KV release, a single reported retraction, and concurrent decode before and
+after recovery. Count all post-release input and replay rows, even when
+the output hashes match. Zero observed rows alone cannot certify complete
+state restoration. The last engine independently runs the H-only pressure
+test with the forced hook disabled. Check the verdict in forced.json even
+if the measurement process returns successfully.

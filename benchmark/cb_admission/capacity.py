@@ -159,7 +159,19 @@ def check_horizon(text, prompts, pool, cap, counts):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "stage", choices=["horizon", "off1", "off2", "Bdet", "A1", "B1", "B2", "A2"]
+        "stage",
+        choices=[
+            "control",
+            "forced",
+            "horizon",
+            "off1",
+            "off2",
+            "Bdet",
+            "A1",
+            "B1",
+            "B2",
+            "A2",
+        ],
     )
     parser.add_argument("--model", required=True)
     parser.add_argument("--tokenizer", required=True)
@@ -226,6 +238,11 @@ def main():
     )
     try:
         tokens, cap = limits(log.read_text(errors="replace"))
+        if stage in ("control", "forced"):
+            from recovery import probe
+
+            probe(engine, prompts, log, root, stage)
+            return
         if stage == "horizon":
             offset = log.stat().st_size
             counts = engine.loop.run_until_complete(horizon_probe(engine, prompts))

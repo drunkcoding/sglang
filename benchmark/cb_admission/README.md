@@ -46,3 +46,15 @@ The driver checks SHA256, unique IDs and request count. It passes whole message 
 First compare six complete prompts (zero-based rows 0, 67, 1, 2, 405 and 829) with the fixed greedy output lengths above across two independent controls and a B pilot. This is a repeatability check on a sample. Each fresh engine warms on that same six-request schedule and flushes its request cache.
 
 On success, each ABBA stage submits all 1,361 rows exactly once at concurrency 192. The timed path uses pre-tokenized engine requests, original temperature and top-p, a stable per-row sampling seed, non-streaming responses and natural EOS with the source output limit. Tokenization and launch are excluded. Record actual output lengths, stop counts, cohort E2E, request latency percentiles, QPS, logical and uncached input rates and output throughput. A and B use the sum of actual generated tokens over the sum of both measured windows. Compare request throughput too, since sampling can change output lengths. These measurements do not establish exact output equality on the full stochastic corpus.
+
+## Capacity replay
+
+After a successful six-prompt sample, keep its private `det1.json` on the same machine. Use the same environment variables as above. For example, to pin a previously observed cap of 634, run
+
+```bash
+benchmark/cb_admission/capacity.sh "$PWD/cap-results" "$PWD/sample-results/det1.json" --cap 634
+```
+
+Omit `--cap` to let the runtime size request and Mamba pools. The first startup log sets the capacity for this run. Each stage queues enough complete six-request copies to reach at least twice that limit. One cache salt per copy prevents cross-copy reuse. The measured peak must reach the configured limit, which describes this pool configuration only. Report the arithmetic mean and count at capacity over all logged decode steps, including drain.
+
+This stress workload uses non-streaming requests, a full warmup, cache flush, then one measured cohort per fresh engine. It keeps greedy output lengths and the same prompts. It changes the submission schedule and concurrency, so compare A and B within the same workload. The `matched` field counts exact matches to the original low-load control. A separate `equal_by_position` check compares each timed cohort to the first timed high-load Off control at identical copy and prompt positions. It stops the run on a mismatch. Even a complete matched ABBA cannot establish batch-invariant output when `matched` is below the request count. Keep all generated token files private.

@@ -58,3 +58,34 @@ benchmark/cb_admission/capacity.sh "$PWD/cap-results" "$PWD/sample-results/det1.
 Omit `--cap` to let the runtime size request and Mamba pools. The first startup log sets the capacity for this run. Each stage queues enough complete six-request copies to reach at least twice that limit. One cache salt per copy prevents cross-copy reuse. The measured peak must reach the configured limit, which describes this pool configuration only. Report the arithmetic mean and count at capacity over all logged decode steps, including drain.
 
 This stress workload uses non-streaming requests, a full warmup, cache flush, then one measured cohort per fresh engine. It keeps greedy output lengths and the same prompts. It changes the submission schedule and concurrency, so compare A and B within the same workload. The `matched` field counts exact matches to the original low-load control. A separate `equal_by_position` check compares each timed cohort to the first timed high-load Off control at identical copy and prompt positions. It stops the run on a mismatch. Even a complete matched ABBA cannot establish batch-invariant output when `matched` is below the request count. Keep all generated token files private.
+
+## Measuring a prefill threshold
+
+Use the same model, tokenizer and requests as the six-request sample. Set
+`CB_ROOT` to the runtime checkout, `CB_OUT` to a fresh absolute directory
+and `CB_REFERENCE` to the sample's det1.json. The checkout must contain
+a devices file from the selected four GPUs (index and UUID as the first
+two CSV fields, no header). Run `bash benchmark/cb_admission/knee.sh`
+inside the container with NVML GPM support on physical GPUs 0 through 3.
+The harness checks device identity and instruments a temporary copy of
+ModelRunner. It does not change the installed package or enable counters
+on the host.
+
+The admission rule counts input plus replay rows. Isolate one uncached
+extend per forward with the admission knobs off, one generated token, and
+no concurrent decode. Use prefixes of three verified prompts, randomized
+within each of six rounds. Discard the first complete round. Check all
+four ranks and repeated outputs before summarizing. Each timing is the
+maximum of the four CUDA event intervals. Compute median input tokens/s
+over 15 observations per size. Report E2E separately since the probe
+adds synchronization. GPM samples bracket each forward and are averaged
+across ranks. The GPU 0 copy and BF16 matmul measurements are reference
+workloads only.
+
+Report the first tested size sustaining at least 90% and 95% of the
+highest median through all larger sizes, requiring at least three points
+including the candidate. A throughput plateau alone cannot establish
+a compute bottleneck. Check tensor and DRAM activity, communication,
+and the effect of packing multiple sequences before treating a single
+prefix result as an admission default. In particular, an ABBA run that
+changes both H and X cannot isolate X.

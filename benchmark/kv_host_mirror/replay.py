@@ -159,12 +159,25 @@ def _parse_args(argv=None):
     )
     parser.add_argument("--max-new-tokens", type=int, default=16)
     parser.add_argument(
+        "--repeat-new-tokens",
+        type=int,
+        nargs="+",
+        help="Additional complete ABBA rounds in the same engine, one length per round",
+    )
+    parser.add_argument(
         "--attn-dp-size",
         type=int,
         default=1,
         help="Attention-DP groups over the selected TP cell (1, 2, 4 or 8).",
     )
     args = parser.parse_args(argv)
+    if args.repeat_new_tokens and (
+        not args.paired
+        or args.profile_decode
+        or args.layerwise
+        or min(args.repeat_new_tokens) < 2
+    ):
+        parser.error("--repeat-new-tokens needs eventual --paired and lengths >= 2")
     if args.deterministic_inference and (
         not args.greedy or args.canonical_qsa or args.layerwise or args.profile_decode
     ):
@@ -972,6 +985,10 @@ def _validate_eventual(rows, receipts, layout, layers, prompt_tokens, completion
     return max_lag
 
 
+class _LatencyRegression(RuntimeError):
+    """A complete paired replay missed its latency gate."""
+
+
 def _run_paired(
     engine,
     probe_dir,
@@ -1067,7 +1084,39 @@ def _run_paired(
         for (phase, _), (base, mirror) in metrics.items()
         if not eventual or phase == "decode"
     ):
-        raise RuntimeError("paired median latency increased")
+        raise _LatencyRegression("paired median latency increased")
+
+
+def _repeat_paired(
+    engine, root, layout, inputs, params, layers, lengths, performance_only
+):
+    """Keep each ABBA verdict, including regressions, in its own directory."""
+    failures = []
+    for i, length in enumerate([params["max_new_tokens"], *lengths]):
+        if i and not engine.flush_cache().success:
+            raise RuntimeError("cache flush failed between ABBA rounds")
+        directory = root / f"round-{i}-{length}"
+        directory.mkdir()
+        print("KV_ROUND", i, length, flush=True)
+        try:
+            _run_paired(
+                engine,
+                root,
+                layout,
+                inputs,
+                dict(params, max_new_tokens=length),
+                layers,
+                eventual=True,
+                performance_only=performance_only,
+            )
+        except _LatencyRegression:
+            failures.append(i)
+        for arm in ("warmup", "a1", "b1", "b2", "a2"):
+            (root / arm).rename(directory / arm)
+    if failures:
+        raise _LatencyRegression(
+            f"paired median latency increased in rounds {failures}"
+        )
 
 
 def main(argv=None):
@@ -1098,6 +1147,17 @@ def main(argv=None):
         sampling_params.update(temperature=0.0, top_k=1, top_p=1.0)
     engine = sgl.Engine(**_config(args))
     try:
+        if args.repeat_new_tokens:
+            return _repeat_paired(
+                engine,
+                probe_dir,
+                layout,
+                input_ids,
+                sampling_params,
+                expected_layers,
+                args.repeat_new_tokens,
+                args.performance_only,
+            )
         if args.paired:
             return _run_paired(
                 engine,

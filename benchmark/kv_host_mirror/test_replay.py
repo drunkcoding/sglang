@@ -1240,3 +1240,31 @@ def test_deterministic_greedy_uses_engine_flag_only_when_requested():
     )
     with pytest.raises(SystemExit):
         replay._parse_args(flags + ["--canonical-qsa"])
+
+
+def test_repeat_keeps_first_latency_failure_and_all_arms(tmp_path, monkeypatch):
+    calls = []
+
+    def run(engine, root, layout, inputs, params, layers, **kwargs):
+        calls.append(params["max_new_tokens"])
+        for arm in ("warmup", "a1", "b1", "b2", "a2"):
+            (root / arm).mkdir()
+        if len(calls) == 1:
+            raise replay._LatencyRegression("failed first")
+
+    monkeypatch.setattr(replay, "_run_paired", run)
+    with pytest.raises(replay._LatencyRegression, match=r"rounds \[0\]"):
+        replay._repeat_paired(
+            SimpleNamespace(flush_cache=lambda: SimpleNamespace(success=True)),
+            tmp_path,
+            None,
+            [],
+            {"max_new_tokens": 16},
+            [],
+            [64, 64],
+            False,
+        )
+    assert calls == [16, 64, 64]
+    assert len(list(tmp_path.glob("round-*/*"))) == 15
+    with pytest.raises(SystemExit):
+        replay._parse_args(_CLI + ["--repeat-new-tokens", "64"])

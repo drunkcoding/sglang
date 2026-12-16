@@ -130,6 +130,8 @@ class TestEventualKVHostPoolCuda(CustomTestCase):
         pool = _StalledPool(qwen, capacity=12, max_pending=2)
         self.addCleanup(pool.close)
         self.addCleanup(pool.release.set)
+        self.assertEqual(set(pool._pools), {"k", "index"})
+        self.assertEqual(pool._pools["k"].pool.layer_num, 4)
         t = lambda *v: torch.tensor(v, dtype=torch.int64, device="cuda")
         s1, p1 = t(4, 5, 6, 0), t(0, 1, 2, 3)
         s2, p2 = t(8, 12, 16, 20), t(4, 5, 6, 7)
@@ -185,6 +187,24 @@ class TestEventualKVHostPoolCuda(CustomTestCase):
         self.assertFalse(pool._queue._thread.is_alive())
         with self.assertRaisesRegex(RuntimeError, "closed"):
             pool.read(3, 3)
+
+    def test_asymmetric_value_width_uses_separate_pool(self):
+        qwen = _qwen_pool()
+        qwen.full_kv_pool.v_buffer = [_rows((40, 2, 8), 3000 * i) for i in range(2)]
+        pool = EventualKVHostPool(qwen, capacity=12)
+        self.addCleanup(pool.close)
+        self.assertIn("v", pool._pools)
+        slots = torch.tensor([4, 5, 6, 7], dtype=torch.int32, device="cuda")
+        version = pool.submit(slots, torch.arange(4, dtype=torch.int32, device="cuda"))
+        slots.zero_()
+        pool.wait(version)
+        for i, layer in enumerate((3, 7)):
+            actual = pool.read(layer, version)
+            for key, source in (
+                ("k", qwen.full_kv_pool.k_buffer),
+                ("v", qwen.full_kv_pool.v_buffer),
+            ):
+                self.assertTrue(torch.equal(_bits(actual[key]), _bits(source[i][4:8])))
 
     def test_invalid_slots_poison_worker_and_close_drains(self):
         t = lambda *v: torch.tensor(v, dtype=torch.int64, device="cuda")

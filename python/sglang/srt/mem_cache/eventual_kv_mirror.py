@@ -53,7 +53,7 @@ class _AppendPool:
             self.close()
             raise
 
-    def append(self, rows):
+    def append(self, rows, device_rows=None):
         if not rows:
             return
         start = len(self.rows)
@@ -64,9 +64,10 @@ class _AppendPool:
             raise ValueError("invalid source row")
         if len(set(rows)) != len(rows) or not self.seen.isdisjoint(rows):
             raise ValueError("eventual mirror requires append-only GPU slots")
-        indices = torch.tensor(rows, dtype=torch.long, device=self.dest.device)
+        if device_rows is None:
+            device_rows = torch.tensor(rows, dtype=torch.long, device=self.dest.device)
         self.pool.backup_from_device_all_layer(
-            None, self.dest[start:end], indices, "kernel"
+            None, self.dest[start:end], device_rows, "kernel"
         )
         self.rows.extend(rows)
         self.seen.update(rows)
@@ -113,7 +114,16 @@ class EventualKVHostPool:
             v=pool.full_kv_pool.v_buffer,
             index=pool.qsa_compressed_k_buffer_pool,
         )
-        self.device = buffers["k"][offsets[0]].device
+        groups = {name: [group[i] for i in offsets] for name, group in buffers.items()}
+        self.device = groups["k"][0].device
+        # Layer-first K and V use identical physical token indices. Treat
+        # equal-layout V layers as a second bank in the same pointer table,
+        # so one HiCache launch and one reservation serve both components.
+        if all(
+            k.shape == v.shape and k.dtype == v.dtype
+            for k, v in zip(groups["k"], groups["v"])
+        ):
+            groups["k"].extend(groups.pop("v"))
         self._stream = torch.cuda.Stream(device=self.device)
         self._lock = RLock()
         self._read_lock = RLock()
@@ -124,8 +134,7 @@ class EventualKVHostPool:
         self._prefix = [(0, 0)]
         self._pools = {}
         try:
-            for name, group in buffers.items():
-                sources = [group[i] for i in offsets]
+            for name, sources in groups.items():
                 if any(src.device != self.device for src in sources):
                     raise ValueError("Qwen4 mirror spans multiple devices")
                 limit = (
@@ -202,8 +211,14 @@ class EventualKVHostPool:
                 for ready, snapshot in batch:
                     self._stream.wait_event(ready)
                     snapshot.record_stream(self._stream)
-                packed = torch.cat([s for _, s in batch], dim=1).cpu()
-                slots, positions = packed.tolist()
+                # Keep the same owned snapshot for validation and dispatch.
+                packed = (
+                    batch[0][1]
+                    if len(batch) == 1
+                    else torch.cat([s for _, s in batch], dim=1)
+                )
+                slots, positions = packed.cpu().tolist()
+                device_rows = packed[0].long()
                 total, compressed = self._prefix[-1]
                 if positions != list(range(total, total + len(slots))):
                     raise ValueError(
@@ -220,8 +235,9 @@ class EventualKVHostPool:
                     )
                     self._prefix.append((total + end, compressed + len(indices)))
                     cursor = end
-                self._pools["k"].append(slots)
-                self._pools["v"].append(slots)
+                self._pools["k"].append(slots, device_rows)
+                if "v" in self._pools:
+                    self._pools["v"].append(slots, device_rows)
                 self._pools["index"].append(indices)
             finally:
                 # Even on a partial enqueue, never let teardown free live pages.
@@ -245,11 +261,19 @@ class EventualKVHostPool:
                 raise RuntimeError("requested version is not ready")
             full, index = self._prefix[version]
             offset = self.layers.index(layer)
-            return {
-                name: pool.snapshot(offset, index if name == "index" else full)
-                for name, pool in self._pools.items()
-                if name != "index" or index
+            k = self._pools["k"]
+            v = self._pools.get("v")
+            outputs = {
+                "k": k.snapshot(offset, full),
+                "v": (
+                    v.snapshot(offset, full)
+                    if v is not None
+                    else k.snapshot(offset + len(self.layers), full)
+                ),
             }
+            if index:
+                outputs["index"] = self._pools["index"].snapshot(offset, index)
+            return outputs
 
     def close(self):
         """Drain before the request retirer permits device slot reuse."""

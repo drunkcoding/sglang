@@ -544,9 +544,21 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
         ):
             self.backup_tokens_from_device_all_layer(host_indices, device_indices)
             return
-        # Whole C4 pages can use the normal HiCache page-row copy below.
-        host_rows = self._to_page_indices(host_indices)
-        device_rows = self._to_page_indices(device_indices)
+        # For a unit page, packed int64 token indices already ARE page
+        # indices. Avoid launching two division kernels for an identity map.
+        if (
+            self.slot_page_size == 1
+            and io_backend == "kernel"
+            and self.layout == "layer_first"
+            and host_indices.dtype == device_indices.dtype == torch.int64
+            and host_indices.ndim == device_indices.ndim == 1
+            and host_indices.is_contiguous()
+            and device_indices.is_contiguous()
+        ):
+            host_rows, device_rows = host_indices, device_indices
+        else:
+            host_rows = self._to_page_indices(host_indices)
+            device_rows = self._to_page_indices(device_indices)
         if io_backend == "kernel" and self.layout == "layer_first":
             transfer_kv_all_layer_mla(
                 src_layers=self.device_ptrs,
@@ -806,7 +818,11 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
             if torch.is_tensor(host_layer) and host_layer.dim() == 2
             else None
         )
-        if validated_hosts is None or host_sig is None or validated_hosts.get(layer_id) != host_sig:
+        if (
+            validated_hosts is None
+            or host_sig is None
+            or validated_hosts.get(layer_id) != host_sig
+        ):
             if (
                 not torch.is_tensor(host_layer)
                 or host_layer.dtype != self.dtype

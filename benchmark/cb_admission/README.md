@@ -89,3 +89,25 @@ a compute bottleneck. Check tensor and DRAM activity, communication,
 and the effect of packing multiple sequences before treating a single
 prefix result as an admission default. In particular, an ABBA run that
 changes both H and X cannot isolate X.
+
+## Pressure test for 512 decode steps
+
+Use a new output directory, the same environment as the sample, and a
+reference from that sample. Run the following inside the test container.
+
+```bash
+mkdir horizon-results
+python3 -u benchmark/cb_admission/capacity.py horizon \
+  --model "$CB_MODEL" --tokenizer "$CB_TOKENIZER" --requests "$CB_REQUESTS" \
+  --cap 8 --reference "$CB_REFERENCE" --results horizon-results \
+  >horizon-results/horizon.log 2>&1
+```
+
+Only H is enabled. The six prompts total 15,071 tokens. All prompts fit in
+16,384 slots, but their combined demand after 512 decode iterations would
+reach 18,143. Each request generates 513 tokens with EOS ignored, counting
+one from prefill. Require zero retractions in every response, zero cache
+hits, 3,072 decoded row steps, overlapping requests, and evidence that
+the scheduler held back at least one request. A completed run provides
+evidence for this fixed mix. It cannot establish safety for other allocators
+or for requests that continue beyond the reserved horizon.

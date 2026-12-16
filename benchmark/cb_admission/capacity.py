@@ -104,10 +104,62 @@ async def cohort(engine, prompts, copies, reference, root, stage, window):
     )
 
 
+async def horizon_probe(engine, prompts):
+    # The first token comes from prefill. Each request then needs 512 decodes.
+    async def single(name, ids):
+        response = await engine.async_generate(
+            input_ids=ids,
+            sampling_params=dict(
+                temperature=0, top_k=1, ignore_eos=True, max_new_tokens=513
+            ),
+            stream=False,
+            cache_salt=f"horizon-{name}",
+        )
+        m = response["meta_info"]
+        if (
+            len(response["output_ids"]) != 513
+            or m["completion_tokens"] != 513
+            or m["prompt_tokens"] != len(ids)
+            or m["cached_tokens"]
+        ):
+            raise RuntimeError("Unexpected horizon probe token counts")
+        return m["num_retractions"]
+
+    return await asyncio.gather(*(single(k, v) for k, v in prompts.items()))
+
+
+def check_horizon(text, prompts, pool, cap, counts):
+    total = sum(map(len, prompts.values()))
+    batches = [
+        int(n)
+        for n in re.findall(r"Decode batch(?: \[\d+\])?, #running-req: (\d+)", text)
+    ]
+    if cap < len(prompts) or not total <= pool < total + 512 * len(prompts):
+        raise RuntimeError(
+            "Probe must fit prompts but exhaust KV before 512 simultaneous steps"
+        )
+    if (
+        len(counts) != len(prompts)
+        or any(n != 0 for n in counts)
+        or "KV cache pool is full" in text
+    ):
+        raise RuntimeError(f"Unexpected retraction counts: {counts}")
+    if sum(batches) != 512 * len(prompts) or not 1 < max(batches) < len(prompts):
+        raise RuntimeError("Incomplete decode coverage or no admission backpressure")
+    return dict(
+        pool=pool,
+        input_tokens=total,
+        peak=max(batches),
+        decode_steps=len(batches),
+        row_steps=sum(batches),
+        retractions=counts,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "stage", choices=["off1", "off2", "Bdet", "A1", "B1", "B2", "A2"]
+        "stage", choices=["horizon", "off1", "off2", "Bdet", "A1", "B1", "B2", "A2"]
     )
     parser.add_argument("--model", required=True)
     parser.add_argument("--tokenizer", required=True)
@@ -140,6 +192,8 @@ def main():
         if stage.startswith("B")
         else {}
     )
+    if stage == "horizon":
+        opts = dict(cb_decode_horizon_tokens=512, max_total_tokens=16384)
     engine = sgl.Engine(
         model_path=args.model,
         tokenizer_path=args.tokenizer,
@@ -172,6 +226,16 @@ def main():
     )
     try:
         tokens, cap = limits(log.read_text(errors="replace"))
+        if stage == "horizon":
+            offset = log.stat().st_size
+            counts = engine.loop.run_until_complete(horizon_probe(engine, prompts))
+            with log.open("rb") as f:
+                f.seek(offset)
+                text = f.read().decode(errors="replace")
+            report = check_horizon(text, prompts, tokens, cap, counts)
+            (root / "horizon.json").write_text(json.dumps(report))
+            print("HORIZON", json.dumps(report), flush=True)
+            return
         plan = root / "plan.json"
         if stage == "off1":
             with plan.open("x") as f:

@@ -70,5 +70,28 @@ class TestCapacity(unittest.TestCase):
             replay["limits"]("max_running_requests=8")
 
 
+class TestHorizon(unittest.TestCase):
+    def test_pressure_and_coverage(self):
+        check = replay["check_horizon"]
+        prompts = {k: range(2500) for k in range(6)}
+        text = (
+            "Decode batch, #running-req: 5\n" * 512
+            + "Decode batch, #running-req: 1\n" * 512
+        )
+        ok = [0] * 6
+        report = check(text, prompts, 16384, 6, ok)
+        self.assertEqual(report["row_steps"], 3072)
+        for log, pool, counts in [
+            (text, 16384, [0] * 5 + [1]),
+            (text, 16384, [None] * 6),
+            (text, 20000, ok),
+            (text[50:], 16384, ok),
+            (text + "KV cache pool is full", 16384, ok),
+            ("Decode batch, #running-req: 6\n" * 512, 16384, ok),
+        ]:
+            with self.assertRaises(RuntimeError):
+                check(log, prompts, pool, 6, counts)
+
+
 if __name__ == "__main__":
     unittest.main()

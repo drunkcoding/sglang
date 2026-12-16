@@ -14,6 +14,7 @@ from sglang.test.test_utils import CustomTestCase, maybe_stub_sgl_kernel
 maybe_stub_sgl_kernel()
 
 from sglang.srt.arg_groups.fields.schedule import Schedule
+from sglang.srt.arg_groups.model_override_base import resolving_view
 from sglang.srt.arg_groups.validation_hook import validate_cb_compute_bound_admission
 from sglang.srt.managers.cb_compute_bound_admission import (
     MAX_DEFERRED_PASSES,
@@ -38,10 +39,19 @@ register_cpu_ci(est_time=10, suite="base-a-test-cpu")
 
 
 class TestCbComputeBoundAdmissionConfig(CustomTestCase):
-    def test_schedule_defaults_opt_in_unset(self):
+    def test_schedule_defaults(self):
         schedule = Schedule()
         self.assertIsNone(schedule.cb_decode_horizon_tokens)
-        self.assertIsNone(schedule.min_prefill_compute_tokens)
+        self.assertEqual(schedule.min_prefill_compute_tokens, 2048)
+
+    def test_default_target_respects_chunk_size_and_explicit_off(self):
+        for chunk, target in ((512, 512), (4096, 2048), (-1, 2048)):
+            args = ServerArgs(model_path="dummy", chunked_prefill_size=chunk)
+            args.resolve_once()
+            self.assertEqual(resolving_view(args).min_prefill_compute_tokens, target)
+        args = ServerArgs(model_path="dummy", min_prefill_compute_tokens=0)
+        args.resolve_once()
+        self.assertEqual(resolving_view(args).min_prefill_compute_tokens, 0)
 
     def test_validate_rejects_non_positive(self):
         bad_horizon = MagicMock(
@@ -443,7 +453,7 @@ class TestCbComputeBoundAdmissionPrefillAdder(CustomTestCase):
         self._override_cb()
         s = self._scheduler([512, 2048], available=3500)
         self.assertEqual([r.rid for r in self._run(s, 4)], ["w0"])
-        with get_context().override_server_args(min_prefill_compute_tokens=None):
+        with get_context().override_server_args(min_prefill_compute_tokens=0):
             self.assertEqual(len(self._run(self._scheduler([32]))), 1)
 
     def test_host_transfer_retains_consumer(self):

@@ -313,6 +313,7 @@ class Schedule(msgspec.Struct):
             "Target minimum scheduled prefill rows (including replay) during "
             "decode. Defer up to eight feasible passes. Continuations, host "
             "transfers, sessions, priority preemption and dLLM can proceed "
-            "below the target. Unset disables deferral."
+            "below the target. The 2048-row default is capped by a positive "
+            "chunk size. Set 0 to disable deferral."
         ),
-    ] = None
+    ] = 2048

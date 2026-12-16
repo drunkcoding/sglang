@@ -200,12 +200,12 @@ def main():
     if not all(digest(x) == ref[k]["input_hash"] for k, x in prompts.items()):
         raise RuntimeError("Input hash mismatch")
     opts = (
-        dict(cb_decode_horizon_tokens=512, min_prefill_compute_tokens=512)
+        dict(cb_decode_horizon_tokens=512, min_prefill_compute_tokens=2048)
         if stage.startswith("B")
-        else {}
+        else dict(min_prefill_compute_tokens=0)
     )
     if stage == "horizon":
-        opts = dict(cb_decode_horizon_tokens=512, max_total_tokens=16384)
+        opts.update(cb_decode_horizon_tokens=512, max_total_tokens=16384)
     engine = sgl.Engine(
         model_path=args.model,
         tokenizer_path=args.tokenizer,

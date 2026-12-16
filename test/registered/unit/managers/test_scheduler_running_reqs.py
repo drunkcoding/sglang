@@ -102,6 +102,7 @@ def _scheduler():
     s.scheduler_stage_metrics = None
     s.metrics_reporter = MagicMock()
     s.forward_ct = 0
+    s._cb_deferred_passes = 0
     s._sched_idled = False
     s.processed_tokens_counter = 0
     s.scripted_scheduler_hook = None
@@ -371,6 +372,9 @@ class TestRunningReqsHooks(CustomTestCase):
         waiting = SimpleNamespace(
             owner_list=None,
             beam_group=None,
+            extend_end=None,
+            session=None,
+            needs_host_load_back=Mock(return_value=False),
             init_next_round_input=Mock(),
             kv=SimpleNamespace(holds_mamba=False),
         )
@@ -380,6 +384,7 @@ class TestRunningReqsHooks(CustomTestCase):
                 self.running_batch = batch
                 self.can_run_list = []
                 self.preempt_list = []
+                self.log_input_tokens = self.log_replay_tokens = 0
 
             def budget_state(self):
                 return AddReqResult.CONTINUE

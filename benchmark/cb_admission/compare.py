@@ -18,13 +18,14 @@ def compare(records):
             raise ValueError("duplicate stage or missing requests")
         det = r["options"].get("enable_deterministic_inference", False)
         expected = {"enable_deterministic_inference": True} if det else {}
+        expected["min_prefill_compute_tokens"] = 0
         policy = r.get("invariant_mm", "default")
         allowed = ("runtime", "triton") if det else ("default",)
         if policy not in allowed or policy != first.get("invariant_mm", "default"):
             raise ValueError("unmatched batch-invariant matmul configuration")
         if stage.startswith("B"):
             expected.update(
-                cb_decode_horizon_tokens=512, min_prefill_compute_tokens=512
+                cb_decode_horizon_tokens=512, min_prefill_compute_tokens=2048
             )
         if r["options"] != expected or det != first["options"].get(
             "enable_deterministic_inference", False

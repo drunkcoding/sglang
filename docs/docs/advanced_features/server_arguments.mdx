@@ -492,8 +492,8 @@ Please consult the documentation below and [server_args.py](https://github.com/s
     </tr>
         <tr>
       <td style={{padding: "9px 12px", fontWeight: 500, backgroundColor: "rgba(255,255,255,0.02)"}}>`--min-prefill-compute-tokens`</td>
-      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.05)"}}>Target a minimum number of scheduled prefill rows across the selected requests during decode, including replay. After eight deferred feasible passes, the next feasible pack can proceed. Continuations, host transfers, sessions, priority preemption and dLLM can proceed below the target. Tune this positive threshold for your workload and hardware.</td>
-      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.02)"}}>`None`</td>
+      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.05)"}}>Target a minimum number of scheduled prefill rows across the selected requests during decode, including replay. After eight deferred feasible passes, the next feasible pack can proceed. Continuations, host transfers, sessions, priority preemption and dLLM can proceed below the target. The 2048-row target is capped by a smaller positive chunk size. Set 0 to disable deferral. Tune the target for your workload and hardware.</td>
+      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.02)"}}>`2048`</td>
       <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.05)"}}>Type: int</td>
     </tr>
         <tr>

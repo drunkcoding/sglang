@@ -922,9 +922,9 @@ def validate_cb_compute_bound_admission(server_args: Any):
         raise ValueError("--cb-decode-horizon-tokens must be a positive integer.")
     if (
         cfg.min_prefill_compute_tokens is not None
-        and cfg.min_prefill_compute_tokens <= 0
+        and cfg.min_prefill_compute_tokens < 0
     ):
-        raise ValueError("--min-prefill-compute-tokens must be a positive integer.")
+        raise ValueError("--min-prefill-compute-tokens must be non-negative.")
 
     # max_prefill_tokens can grow to the context length. Only an explicit
     # positive chunk limit is a hard upper bound at this stage of resolution.
@@ -933,6 +933,13 @@ def validate_cb_compute_bound_admission(server_args: Any):
         and cfg.chunked_prefill_size is not None
         and 0 < cfg.chunked_prefill_size < cfg.min_prefill_compute_tokens
     ):
+        if cfg.min_prefill_compute_tokens == 2048:
+            declare_resolution(
+                server_args,
+                "prefill_compute_chunk_limit",
+                min_prefill_compute_tokens=cfg.chunked_prefill_size,
+            )
+            return
         raise ValueError("--min-prefill-compute-tokens exceeds --chunked-prefill-size.")
 
 

@@ -203,9 +203,9 @@ def main():
         )
     else:
         data = inputs(args.tokenizer, args.requests)
-    opts = {}
+    opts = dict(min_prefill_compute_tokens=0)
     if args.stage.startswith("B"):
-        opts.update(cb_decode_horizon_tokens=512, min_prefill_compute_tokens=512)
+        opts.update(cb_decode_horizon_tokens=512, min_prefill_compute_tokens=2048)
     if args.deterministic:
         opts["enable_deterministic_inference"] = True
     print("SETTINGS", args.stage, opts, flush=True)

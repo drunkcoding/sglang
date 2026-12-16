@@ -61,6 +61,7 @@ def main():
         raise RuntimeError("Prompt identity mismatch")
     print("EFFORT", effort, flush=True)
     engine = sgl.Engine(
+        min_prefill_compute_tokens=0,
         model_path=model,
         tokenizer_path=tokenizer,
         tp_size=4,

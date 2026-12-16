@@ -12,9 +12,9 @@ compare = module["compare"]
 def sample(stage, seconds):
     return dict(
         stage=stage,
-        options=dict(cb_decode_horizon_tokens=512, min_prefill_compute_tokens=512)
+        options=dict(cb_decode_horizon_tokens=512, min_prefill_compute_tokens=2048)
         if stage.startswith("B")
-        else {},
+        else dict(min_prefill_compute_tokens=0),
         requests={
             key: dict(output_ids=[1] * n, input_hash=key, cached=0, ttft_ms=5)
             for key, n in module["LENGTHS"].items()

@@ -105,8 +105,8 @@ def _gather_and_dequant(k_cache, indices, page_size):
 
     # Access raw buffer as uint8 — use as_strided to get full page view
     num_pages = k_cache.shape[0]
-    raw_pages = (
-        k_cache.view(torch.uint8).as_strided((num_pages, page_bytes), (page_bytes, 1))
+    raw_pages = k_cache.view(torch.uint8).as_strided(
+        (num_pages, page_bytes), (page_bytes, 1)
     )  # (num_pages, page_bytes) uint8
 
     if bpt == _V41_FP4_BPT:
@@ -411,9 +411,8 @@ def _v41_flashinfer_available() -> bool:
     if not envs.SGLANG_SM120_V41_FLASHINFER.get():
         return False
     try:
-        from packaging.version import InvalidVersion, Version
-
         from flashinfer import __version__ as flashinfer_version
+        from packaging.version import InvalidVersion, Version
     except ImportError:
         return False
     try:

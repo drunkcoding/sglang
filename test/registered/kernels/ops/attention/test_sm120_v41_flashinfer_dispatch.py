@@ -27,6 +27,10 @@ import sys
 import types
 import unittest
 
+from sglang.test.ci.ci_register import register_cpu_ci
+
+register_cpu_ci(est_time=15, suite="base-a-test-cpu")
+
 REPO = pathlib.Path(__file__).resolve().parents[5]
 SRC = REPO / "python" / "sglang"
 
@@ -120,7 +124,7 @@ def _install_stubs():
 
     triton = types.ModuleType("triton")
     triton.jit = lambda fn: fn
-    triton.autotune = lambda **kw: (lambda fn: fn)
+    triton.autotune = lambda **kw: lambda fn: fn
     triton.cdiv = lambda a, b: -(-a // b)
     triton.next_power_of_2 = lambda n: 1 << (n - 1).bit_length()
 
@@ -157,9 +161,7 @@ def _install_stubs():
     utils.is_hip = lambda: False
     sys.modules["sglang.srt.utils"] = utils
 
-    triton_mod = types.ModuleType(
-        "sglang.kernels.ops.attention.flash_mla_sm120_triton"
-    )
+    triton_mod = types.ModuleType("sglang.kernels.ops.attention.flash_mla_sm120_triton")
     triton_mod.calls = []
 
     def _triton_decode(*args, **kwargs):

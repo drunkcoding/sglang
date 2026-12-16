@@ -2945,7 +2945,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
 
     @capacity_decision
     def retract_decode(
-        self, request_retirer: RequestRetirer
+        self, request_retirer: RequestRetirer, *, backup_qsa: bool = False
     ) -> Tuple[List[Req], float, List[Req]]:
         """Retract the decoding requests when there is not enough memory."""
         sorted_indices = self._get_decode_retraction_order(self.reqs)
@@ -2982,6 +2982,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                     idx, len(sorted_indices), request_retirer, offload_kv=False
                 )
                 continue
+            if backup_qsa:
+                from sglang.srt.managers.scheduler_components.qsa_recovery import snapshot_qsa
+
+                snapshot_qsa(self, req)
             # release memory and don't insert into the tree because we need the space instantly
             if self.release_req(idx, len(sorted_indices), request_retirer):
                 retracted_reqs.append(req)

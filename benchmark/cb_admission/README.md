@@ -15,7 +15,7 @@ Use a reserved four-GPU runner with Qwen4-35B-A3B BF16 and an SGLang-compatible 
 benchmark/cb_admission/sequence.sh benchmark/cb_admission/launch.sh "$PWD/cb-results"
 ```
 
-Each stage launches a fresh TP4 eager engine with deterministic greedy decoding parameters. A leaves both admission flags unset. B sets H and X to 512. The first two runs are independent Off controls. A B pilot checks cross-policy equality. On an exact token mismatch only, repeat the two controls and B pilot with SGLang deterministic inference enabled for all three. On SM120/121 the runtime sends BF16 widths below 40 to invariant Triton. Eligible wider projections retain DeepGEMM and fall back to Triton on a recoverable failure. Both arms inherit the same runtime policy without script-level environment overrides. Stop if either comparison still fails. The first differing position is zero-based. Input or length mismatches are errors, never an excuse to change the reference.
+Each stage launches a fresh TP4 eager engine with deterministic greedy decoding parameters. A leaves H unset and sets X to 0. B sets H to 512 and X to 2048. The first two runs are independent Off controls. A B pilot checks cross-policy equality. On an exact token mismatch only, repeat the two controls and B pilot with SGLang deterministic inference enabled for all three. On SM120/121 the runtime sends BF16 widths below 40 to invariant Triton. Eligible wider projections retain DeepGEMM and fall back to Triton on a recoverable failure. Both arms inherit the same runtime policy without script-level environment overrides. Stop if either comparison still fails. The first differing position is zero-based. Input or length mismatches are errors, never an excuse to change the reference.
 
 Each launch warms the entire six-request workload once and flushes the request cache before measurement. The anchor generates 544 tokens. Five short requests arrive after anchor output positions 4, 48 and 96, generating 24 tokens each. An arm fails if a short request waits until the anchor finishes. Only A1, B1, B2 and A2 contribute to the throughput comparison. Check the generated IDs against the selected control again before reporting a gain.
 
@@ -118,13 +118,24 @@ Set `CB_OUT` to an empty absolute directory and provide the same input
 environment and reference as above. Run `bash benchmark/cb_admission/recovery.sh`
 in the target runtime. The first two fresh engines use two complete inputs
 and 48 greedy output tokens. The second enables the existing forced
-retraction hook at forward 32. Both leave H and X unset. Require a positive
+retraction hook at forward 32. Both leave H unset and set X to 0. Require a positive
 KV release, a single reported retraction, and concurrent decode before and
 after recovery. Count all post-release input and replay rows, even when
 the output hashes match. Zero observed rows alone cannot certify complete
 state restoration. The last engine independently runs the H-only pressure
-test with the forced hook disabled. Check the verdict in forced.json even
-if the measurement process returns successfully.
+test with the forced hook disabled. The forced stage fails unless the log
+shows a direct restore, no new prefill or replay rows, and both output
+hashes match the control.
+
+Colocated recovery uses synchronous CPU copies on the static paged QSA
+pool with standard NHD layout. The sample exercises greedy text requests,
+overlap disabled, no speculative decoding, and one pipeline stage.
+A restored row owns its entire committed prefix and consumes the last
+sampled token as its next decode input. While capacity is tight, survivors
+continue decoding. Pause with retraction or a weight-version change
+invalidates queued snapshots. Ineligible requests and snapshots that
+cannot fit even an idle pool use ordinary admission. CPU transfers can
+increase host memory use and latency during retraction.
 
 For a separate CPU fault injection run `python3 benchmark/cb_admission/qsa_roundtrip.py`
 from the checkout with the runtime on PYTHONPATH. It calls the PD

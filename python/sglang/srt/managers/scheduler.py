@@ -260,6 +260,7 @@ from sglang.srt.managers.schedule_policy import (
     SchedulePolicy,
     mamba_prefill_chunk_grid,
 )
+from sglang.srt.managers.scheduler_components import qsa_recovery
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
 )
@@ -515,6 +516,8 @@ class Scheduler(
     SchedulerMlxOverlapMixin,
 ):
     """A scheduler that manages a tensor parallel GPU worker."""
+
+    qsa_restore_pending: bool = False
 
     # Logical-to-physical KV capacity ratio; defaults to 1 before pool init.
     kv_shard_widening: int = 1
@@ -3913,7 +3916,10 @@ class Scheduler(
         if self.disaggregation_mode == DisaggregationMode.NULL:
             if self._abort_on_queued_limit(req):
                 return
-            self._prefetch_kvcache(req)
+            if is_retracted and req.kv.retraction_backup is not None:
+                self.qsa_restore_pending = True
+            else:
+                self._prefetch_kvcache(req)
             if self.uocr_runtime is None:
                 move([req], self.waiting_queue)
             elif not self.uocr_runtime.enqueue(
@@ -4253,8 +4259,8 @@ class Scheduler(
         self._pending_chunked_abort_req = None
         logger.debug(f"Abort chunked prefill request. {req.rid=}")
 
-    def _build_hisparse_decode_batch(self, reqs):
-        """Build a ScheduleBatch for hisparse requests transitioning from staging to decode."""
+    def _build_ready_decode_batch(self, reqs, *, restore_qsa=False):
+        """Seed decode directly from staged HiSparse or restored QSA state."""
         device = self.device
 
         batch = ScheduleBatch.init_new(
@@ -4266,6 +4272,9 @@ class Scheduler(
             enable_overlap=self.enable_overlap,
             spec_algorithm=self.spec_algorithm,
         )
+
+        if restore_qsa:
+            qsa_recovery.restore_row(batch)
 
         req_pool_indices = [r.kv.req_pool_idx for r in reqs]
         batch.req_pool_indices = torch.tensor(
@@ -4348,7 +4357,7 @@ class Scheduler(
         if self.enable_hisparse:
             ready_reqs = self.hisparse_coordinator.move_ready_reqs(self.running_reqs)
             if len(ready_reqs) > 0:
-                new_batch = self._build_hisparse_decode_batch(ready_reqs)
+                new_batch = self._build_ready_decode_batch(ready_reqs)
                 if running_batch.is_empty():
                     running_batch = new_batch
                 else:
@@ -4399,7 +4408,13 @@ class Scheduler(
         if running_batch.batch_size() < running_bs:
             running_batch.batch_is_full = False
 
-        if self.dllm_config is not None:
+        restored_qsa = False
+        if self.qsa_restore_pending:
+            running_batch, restored_qsa = qsa_recovery.try_resume(self, running_batch)
+
+        if self.qsa_restore_pending or restored_qsa:
+            new_batch = None
+        elif self.dllm_config is not None:
             new_batch = self.get_new_batch_dllm(running_batch, staged)
         elif self._should_defer_prefill(running_batch):
             new_batch = None
@@ -5231,7 +5246,7 @@ class Scheduler(
                 else None
             )
             retracted_reqs, new_token_ratio, reqs_to_abort = batch.retract_decode(
-                self.request_retirer
+                self.request_retirer, backup_qsa=qsa_recovery.supports_qsa_recovery(self)
             )
             new_available_tokens = self.token_to_kv_pool_allocator.available_size()
             new_token_gained = new_available_tokens - old_available_tokens
@@ -6539,6 +6554,8 @@ class Scheduler(
         if new_version is None or new_version == get_serving().weight_version:
             return
 
+        if self.qsa_restore_pending:
+            qsa_recovery.invalidate_backups(self)
         old_version = get_serving().weight_version
         get_context().override("scheduler.weight_version", weight_version=new_version)
 
@@ -6663,6 +6680,8 @@ class Scheduler(
         holds one `(running_batch, last_batch)` pair per PP micro-batch, none in
         flight. PD prefill keeps the chunked request and a prefill already handed
         to transfer."""
+        if self.qsa_restore_pending:
+            qsa_recovery.invalidate_backups(self)
         retract_reqs = []
         for running_batch, last_batch in batches:
             retract_reqs += [r for r in running_batch.reqs if not r.finished()]

@@ -70,12 +70,24 @@ def analyze(records, text, control):
         k: r["output_hash"] == control["records"][k]["output_hash"]
         for k, r in records.items()
     }
+    restored = re.findall(
+        r"QSA restored (\d+) committed tokens directly to decode", after
+    )
+    if rows:
+        verdict = "recomputed"
+    elif not all(matched.values()):
+        verdict = "diverged"
+    elif len(restored) != 1 or not 0 < int(restored[0]) <= gained:
+        verdict = "no_replay_observed_state_unverified"
+    else:
+        verdict = "restored"
     return dict(
         records=records,
+        restored_tokens=list(map(int, restored)),
         kv_tokens_freed=gained,
         post_retraction_prefill_rows=rows,
         matched=matched,
-        verdict="recomputed" if rows else "no_replay_observed_state_unverified",
+        verdict=verdict,
     )
 
 
@@ -94,3 +106,5 @@ def probe(engine, prompts, log, root, stage):
     with (root / f"{stage}.json").open("x") as f:
         json.dump(report, f)
     print("RECOVERY", stage, json.dumps(report), flush=True)
+    if stage == "forced" and report["verdict"] != "restored":
+        raise RuntimeError(f"QSA recovery failed: {report['verdict']}")

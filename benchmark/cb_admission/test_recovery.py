@@ -27,6 +27,14 @@ class TestRecovery(unittest.TestCase):
         self.assertEqual(result["post_retraction_prefill_rows"], 26)
         self.assertTrue(all(result["matched"].values()))
         self.assertEqual(result["verdict"], "recomputed")
+        no_rows = log.replace("#new-token: 24, #replay-token: 2,", "")
+        self.assertNotEqual(analyze(forced, no_rows, control)["verdict"], "restored")
+        resumed = no_rows.replace(
+            event, event + "QSA restored 26 committed tokens directly to decode\n"
+        )
+        self.assertEqual(analyze(forced, resumed, control)["verdict"], "restored")
+        changed = {**forced, "b": dict(forced["b"], output_hash="changed")}
+        self.assertEqual(analyze(changed, resumed, control)["verdict"], "diverged")
         for invalid in (
             log + event,
             log.replace("gained: 26", "gained: 0"),

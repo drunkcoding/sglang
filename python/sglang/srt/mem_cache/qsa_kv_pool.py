@@ -23,6 +23,7 @@ from sglang.srt.mem_cache.device_pool_info import (
 from sglang.srt.mem_cache.hicache_storage import PoolName
 from sglang.srt.mem_cache.memory_pool import GB, HybridLinearKVPool, MambaPool
 from sglang.srt.mem_cache.page_interleave_pool import PageInterleaveKVPoolMixin
+from sglang.srt.platforms import current_platform
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +255,70 @@ class QSATokenToKVPool(HybridLinearKVPool):
         ]
         k_size, v_size = self.get_kv_size_bytes()
         self.mem_usage = (k_size + v_size) / GB
+
+    def _retraction_rows(self, indices, req_pool_index):
+        """Map the complete committed prefix to its two QSA address spaces."""
+        if isinstance(self.full_kv_pool, PageInterleaveKVPoolMixin):
+            raise NotImplementedError("QSA CPU backup requires unsharded full KV")
+        if (
+            req_pool_index is None
+            or not 0 < req_pool_index < self.qsa_num_request_slots
+        ):
+            raise ValueError("QSA CPU backup requires a live request slot")
+        ratio = self.qsa_compress_ratio
+        # Each completed group ends in its own compressed row. The incomplete
+        # group has no compressed entry yet, only a request-owned ring prefix.
+        compressed = indices[ratio - 1 :: ratio].long() // ratio
+        start = req_pool_index * ratio
+        return compressed, slice(start, start + len(indices) % ratio)
+
+    def get_cpu_copy(self, indices, mamba_indices=None, req_pool_index=None):
+        compressed, pending = self._retraction_rows(indices, req_pool_index)
+        # A scalar index returns an alias on CPU. Use an indexed gather on
+        # both sides, also matching the slot dimension expected by siblings.
+        if mamba_indices is not None:
+            mamba_indices = mamba_indices.reshape(-1)
+        base = super().get_cpu_copy(indices, mamba_indices, req_pool_index)
+        # Byte indexing also works for FP8 on backends without FP8 gather.
+        keys = [
+            buf.view(torch.uint8)[compressed].to("cpu", non_blocking=True)
+            for buf in self.qsa_compressed_k_buffer_pool
+        ]
+        # A basic slice can alias a CPU pool. Force a snapshot before reuse.
+        tail = [
+            buf[pending].to("cpu", non_blocking=True, copy=True)
+            for buf in (*self.qsa_key_state_buffer_pool, self.qsa_rope_position_buffer)
+        ]
+        current_platform.synchronize()
+        return {
+            "base": base,
+            "length": len(indices),
+            "compressed": keys,
+            "pending": tail,
+        }
+
+    def load_cpu_copy(
+        self, cache_cpu, indices, mamba_indices=None, req_pool_index=None
+    ):
+        compressed, pending = self._retraction_rows(indices, req_pool_index)
+        if cache_cpu["length"] != len(indices):
+            raise ValueError("QSA CPU backup does not match committed length")
+        if (cache_cpu["base"][1] is None) != (mamba_indices is None):
+            raise ValueError("QSA CPU backup and destination disagree on Mamba state")
+        if mamba_indices is not None:
+            mamba_indices = mamba_indices.reshape(-1)
+        super().load_cpu_copy(cache_cpu["base"], indices, mamba_indices, req_pool_index)
+        for buf, src in zip(
+            self.qsa_compressed_k_buffer_pool, cache_cpu["compressed"], strict=True
+        ):
+            buf.view(torch.uint8)[compressed] = src.to(buf.device, non_blocking=True)
+        for buf, src in zip(
+            (*self.qsa_key_state_buffer_pool, self.qsa_rope_position_buffer),
+            cache_cpu["pending"],
+            strict=True,
+        ):
+            buf[pending].copy_(src, non_blocking=True)
+        current_platform.synchronize()
 
     def get_qsa_key_state_buffer(self, layer_id: int) -> torch.Tensor:
         return self.qsa_key_state_buffer_pool[

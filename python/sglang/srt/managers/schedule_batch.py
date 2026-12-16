@@ -478,6 +478,7 @@ class Req(ReqDllmMixin):
         decision_layout: Optional[List[int]] = None,
         session_id: Optional[str] = None,
         cache_salt: Optional[str] = None,
+        encoder_only_prefill: bool = False,
     ):
         # Input and output info
         self.rid = rid
@@ -571,6 +572,7 @@ class Req(ReqDllmMixin):
         self.extra_key = extra_key
         self.cache_salt = cache_salt or None
         self._user_cache_salt = self.cache_salt
+        self.encoder_only_prefill: bool = bool(encoder_only_prefill)
         self.lora_id = lora_id
         self.routing_key = routing_key
 
@@ -915,6 +917,10 @@ class Req(ReqDllmMixin):
     @property
     def is_prefill_only(self) -> bool:
         """Check if this request is prefill-only (no token generation needed)."""
+        # CED Phase-1 encoder_only_prefill requests always terminate after L19 prefill
+        # even when DSpark speculative decoding is configured for Phase 3.
+        if self.encoder_only_prefill:
+            return True
         # NOTE: when spec is enabled, prefill_only optimizations are disabled
 
         spec_alg = get_spec().speculative_algorithm
@@ -2025,6 +2031,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     # Per engram layer, the rows the scheduler staged (EngramRowStager).
     engram_staged_rows: Optional[StagedRows] = None
     encoder_swa_reset: Optional[List[bool]] = None
+    encoder_only_prefill: bool = False
 
     req_pool_indices: torch.Tensor = None  # shape: [b], int64
     seq_lens: torch.Tensor = None  # shape: [b], int64
@@ -2184,6 +2191,8 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             return_hidden_states=return_hidden_states_mode.need_capture(),
             return_hidden_states_mode=return_hidden_states_mode,
             is_prefill_only=all(req.is_prefill_only for req in reqs),
+            encoder_only_prefill=bool(reqs)
+            and all(req.encoder_only_prefill for req in reqs),
             chunked_req=chunked_req,
             chunked_req_next_prompt_token=_compute_chunked_req_next_prompt_token(
                 chunked_req,
@@ -3485,6 +3494,9 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         )
         self.return_hidden_states = self.return_hidden_states_mode.need_capture()
         self.is_prefill_only = self.is_prefill_only and other.is_prefill_only
+        self.encoder_only_prefill = (
+            self.encoder_only_prefill and other.encoder_only_prefill
+        )
 
         if self.spec_info:
             self.spec_info.merge_batch(other.spec_info)
@@ -3517,6 +3529,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             spec_info=self.spec_info,
             dp_spec_prefill_coordination_metadata=self.dp_spec_prefill_coordination_metadata,
             dp_spec_prefill_coordination_applied=self.dp_spec_prefill_coordination_applied,
+            encoder_only_prefill=self.encoder_only_prefill,
             global_num_tokens=self.global_num_tokens,
             global_num_tokens_for_logprob=self.global_num_tokens_for_logprob,
             can_run_decode_cuda_graph=self.can_run_decode_cuda_graph,

@@ -23,6 +23,7 @@ import torch
 from sglang.srt.constants import (
     GPU_MEMORY_ALL_TYPES,
     GPU_MEMORY_TYPE_CUDA_GRAPH,
+    GPU_MEMORY_TYPE_DECODER_WEIGHTS,
     GPU_MEMORY_TYPE_KV_CACHE,
     GPU_MEMORY_TYPE_WEIGHTS,
 )
@@ -518,22 +519,36 @@ class SchedulerWeightUpdaterManager:
             self.flush_cache()
             self.offload_tags.add(GPU_MEMORY_TYPE_KV_CACHE)
 
+        if GPU_MEMORY_TYPE_CUDA_GRAPH in tags:
+            # CED: paused before the decoder weights so the graphs stop
+            # referencing the pages that are about to be unmapped.
+            self.memory_saver_adapter.pause(GPU_MEMORY_TYPE_CUDA_GRAPH)
+            self.offload_tags.add(GPU_MEMORY_TYPE_CUDA_GRAPH)
+
+        if GPU_MEMORY_TYPE_DECODER_WEIGHTS in tags:
+            # Granular CED Phase 2 -> Phase 1 unmap: zero D2H copy (canonical
+            # weights already reside in PinnedDecoderWeightMirror) and zero
+            # flush_cache() so DeepSeekV4TokenToKVPool + HiCache stay intact.
+            self._assert_weight_cache_inactive("release_memory_occupation")
+            if self.tp_cpu_group is not None and torch.distributed.is_initialized():
+                torch.distributed.barrier(self.tp_cpu_group)
+            self.memory_saver_adapter.pause(GPU_MEMORY_TYPE_DECODER_WEIGHTS)
+            self.offload_tags.add(GPU_MEMORY_TYPE_DECODER_WEIGHTS)
+
         if GPU_MEMORY_TYPE_WEIGHTS in tags:
             self._assert_weight_cache_inactive("release_memory_occupation")
             self.stashed_model_static_state = _export_static_state(
                 self.tp_worker.model_runner.model
             )
-            torch.distributed.barrier(self.tp_cpu_group)
+            if self.tp_cpu_group is not None and torch.distributed.is_initialized():
+                torch.distributed.barrier(self.tp_cpu_group)
             self.memory_saver_adapter.pause(GPU_MEMORY_TYPE_WEIGHTS)
             self.offload_tags.add(GPU_MEMORY_TYPE_WEIGHTS)
 
-        if GPU_MEMORY_TYPE_CUDA_GRAPH in tags:
-            self.memory_saver_adapter.pause(GPU_MEMORY_TYPE_CUDA_GRAPH)
-            self.offload_tags.add(GPU_MEMORY_TYPE_CUDA_GRAPH)
-
         torch.get_device_module().synchronize()
         # The verdict leaves on return; every TP peer must have released by then.
-        torch.distributed.barrier(group=self.tp_cpu_group)
+        if self.tp_cpu_group is not None and torch.distributed.is_initialized():
+            torch.distributed.barrier(group=self.tp_cpu_group)
 
         return ReleaseMemoryOccupationReqOutput(success=True, message="Success")
 
@@ -546,20 +561,39 @@ class SchedulerWeightUpdaterManager:
         # Only released tags; each is cleared once its own resume succeeds.
         tags = self.offload_tags.intersection(tags)
 
-        if GPU_MEMORY_TYPE_CUDA_GRAPH in tags:
-            self.memory_saver_adapter.resume(GPU_MEMORY_TYPE_CUDA_GRAPH)
-            self.offload_tags.discard(GPU_MEMORY_TYPE_CUDA_GRAPH)
-
         if GPU_MEMORY_TYPE_WEIGHTS in tags:
             self._assert_weight_cache_inactive("resume_memory_occupation")
             self.memory_saver_adapter.resume(GPU_MEMORY_TYPE_WEIGHTS)
-            torch.distributed.barrier(self.tp_cpu_group)
+            if self.tp_cpu_group is not None and torch.distributed.is_initialized():
+                torch.distributed.barrier(self.tp_cpu_group)
             _import_static_state(
                 self.tp_worker.model_runner.model,
                 self.stashed_model_static_state,
             )
             del self.stashed_model_static_state
             self.offload_tags.discard(GPU_MEMORY_TYPE_WEIGHTS)
+
+        if GPU_MEMORY_TYPE_DECODER_WEIGHTS in tags:
+            # Granular CED Phase 1 -> Phase 2 remap: map physical HBM pages at
+            # invariant virtual addresses, then stream canonical weights H2D
+            # asynchronously from pinned host DRAM before resuming CUDA graphs.
+            self._assert_weight_cache_inactive("resume_memory_occupation")
+            self.memory_saver_adapter.resume(GPU_MEMORY_TYPE_DECODER_WEIGHTS)
+            from sglang.srt.mem_cache.ced_pinned_weight_mirror import (
+                get_global_ced_weight_mirror,
+            )
+
+            get_global_ced_weight_mirror().restore_all(non_blocking=True)
+            torch.get_device_module().synchronize()
+            if self.tp_cpu_group is not None and torch.distributed.is_initialized():
+                torch.distributed.barrier(self.tp_cpu_group)
+            self.offload_tags.discard(GPU_MEMORY_TYPE_DECODER_WEIGHTS)
+
+        if GPU_MEMORY_TYPE_CUDA_GRAPH in tags:
+            # CED: resumed after the decoder weights are remapped, because the
+            # captured graphs reference those pages.
+            self.memory_saver_adapter.resume(GPU_MEMORY_TYPE_CUDA_GRAPH)
+            self.offload_tags.discard(GPU_MEMORY_TYPE_CUDA_GRAPH)
 
         if GPU_MEMORY_TYPE_KV_CACHE in tags:
             self.memory_saver_adapter.resume(GPU_MEMORY_TYPE_KV_CACHE)

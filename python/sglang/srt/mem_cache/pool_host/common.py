@@ -173,6 +173,14 @@ def get_allocator_from_storage(allocator_type):
                 "TensorCast's tensor allocator requires tensorcast >= 0.1.1. Please install TensorCast by 'pip install tensorcast' or build from source by following https://tensorcast.ai/development/build-from-source/. Fallback to use default allocator"
             )
             return HostTensorAllocator()
+    # CED: socket-local NUMA host allocator. Checked before the generic lookup
+    # below, which raises for an unknown allocator_type.
+    if allocator_type == "numa_local" or envs.SGLANG_HICACHE_NUMA_LOCAL.get():
+        from sglang.srt.mem_cache.numa_host_allocator import (
+            SocketLocalNumaHostTensorAllocator,
+        )
+
+        return SocketLocalNumaHostTensorAllocator()
     return _get_allocator_class_from_storage(allocator_type)()
 
 
@@ -180,6 +188,13 @@ def get_allocator_type() -> str:
     """The host-allocator kind the published HiCache configuration asks for."""
 
     backend = get_memory().hicache_storage_backend
+    if envs.SGLANG_HICACHE_NUMA_LOCAL.get() and backend in (
+        None,
+        "",
+        "default",
+        "numa_local",
+    ):
+        return "numa_local"
     if backend == "shm":
         return "shm"
     if backend == "dynamic":

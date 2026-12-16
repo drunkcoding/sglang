@@ -175,11 +175,14 @@ class MLPSyncBatchInfo:
     is_shutting_down: bool = False
     # This rank's listener drain state (see DPDrainColumn).
     drain_state: int = 0
+    # CED Phase-1 encoder-only prefill flag for this DP rank.
+    encoder_only_prefill: bool = False
 
     # some gathered elements
     tp0_info_cpu: torch.Tensor = None
     any_health_check: bool = False
     any_shutting_down: bool = False
+    any_encoder_only_prefill: bool = False
     sync_wait_seconds: float = 0.0
     global_num_tokens: list[int] = None
     global_num_tokens_for_logprob: list[int] = None
@@ -204,6 +207,7 @@ class MLPSyncBatchInfo:
                 self.attention_pairs,
                 int(self.is_shutting_down),
                 self.drain_state,
+                int(self.encoder_only_prefill),
             ],
             device=device,
             dtype=dtype,
@@ -225,6 +229,7 @@ class MLPSyncBatchInfo:
                 0,  # attention_pairs
                 0,  # is_shutting_down
                 DRAIN_STATE_NO_LISTENER,  # drain_state
+                0,  # encoder_only_prefill
             ],
             device=device,
             dtype=dtype,
@@ -238,6 +243,11 @@ class MLPSyncBatchInfo:
         self.global_attention_pairs = [self.attention_pairs]
         self.any_health_check = self.is_health_check
         self.any_shutting_down = self.is_shutting_down
+        self.any_encoder_only_prefill = self.encoder_only_prefill
+        if self.any_encoder_only_prefill:
+            self.can_run_decode_cuda_graph = False
+            self.can_run_prefill_cuda_graph = False
+            self.can_run_draft_cuda_graph = False
         if _ENABLE_METRICS_DP_ATTENTION:
             self.dp_cooperation_info = DPCooperationInfo.create(
                 self.tp0_info_cpu[:, 5].tolist()
@@ -315,6 +325,12 @@ class MLPSyncBatchInfo:
         self.any_health_check = bool(tp0_info_cpu[:, 9].max())
         self.global_attention_pairs = tp0_info_cpu[:, 10].tolist()
         self.any_shutting_down = bool(tp0_info_cpu[:, 11].max())
+        # Column 13: v1 already uses 11 (is_shutting_down) and 12 (drain_state).
+        self.any_encoder_only_prefill = bool(tp0_info_cpu[:, 13].max())
+        if self.any_encoder_only_prefill:
+            self.can_run_decode_cuda_graph = False
+            self.can_run_prefill_cuda_graph = False
+            self.can_run_draft_cuda_graph = False
         self.sync_wait_seconds = time.perf_counter() - sync_start
         if _ENABLE_METRICS_DP_ATTENTION:
             self.dp_cooperation_info = DPCooperationInfo.create(
@@ -363,6 +379,7 @@ def _update_gather_batch(
         batch.is_extend_in_batch = mlp_sync_info.is_extend_in_batch
         batch.tbo_split_seq_index = mlp_sync_info.tbo_split_seq_index
         batch.global_forward_mode = mlp_sync_info.global_forward_mode
+        batch.encoder_only_prefill = mlp_sync_info.any_encoder_only_prefill
 
     # Check forward mode for cuda graph
     batch.can_run_decode_cuda_graph = mlp_sync_info.can_run_decode_cuda_graph
@@ -713,6 +730,10 @@ def prepare_mlp_sync_batch_raw(
         attention_pairs=_local_attention_pairs(local_batch),
         is_shutting_down=shutdown_vote is not None and shutdown_vote.local,
         drain_state=drain_column.local if drain_column is not None else 0,
+        encoder_only_prefill=bool(
+            local_batch is not None
+            and getattr(local_batch, "encoder_only_prefill", False)
+        ),
     )
 
     if num_dp_ranks == 1:

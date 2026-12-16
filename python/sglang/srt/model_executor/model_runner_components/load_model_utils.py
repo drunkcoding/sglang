@@ -22,7 +22,10 @@ from sglang.srt.configs.load_config import (
     LoadFormat,
     LoadGroup,
 )
-from sglang.srt.constants import GPU_MEMORY_TYPE_WEIGHTS
+from sglang.srt.constants import (
+    GPU_MEMORY_TYPE_DECODER_WEIGHTS,
+    GPU_MEMORY_TYPE_WEIGHTS,
+)
 from sglang.srt.debug_utils.tensor_dump_forward_hook import (
     register_forward_hook_for_model,
 )
@@ -410,12 +413,40 @@ def load_model_with_memory_saver(
         )
         enable_cpu_backup = False
 
+    from contextlib import nullcontext
+
+    enable_ced_temporal = bool(
+        getattr(get_exec().features, "enable_ced_temporal_batch", False)
+    )
+    architectures = model_config.hf_config.architectures or []
+    is_ced_split_target = (
+        enable_ced_temporal
+        and not is_draft_worker
+        and "DeepseekV4ForCausalLM" in architectures
+    )
+    is_ced_draft = enable_ced_temporal and is_draft_worker
+
+    # Avoid nested torch_memory_saver regions:
+    # - CED target model enters disjoint WEIGHTS (L0..19) vs DECODER_WEIGHTS (L20..39)
+    #   regions per submodule inside DeepseekV4ForCausalLM.
+    # - CED DSpark draft worker enters DECODER_WEIGHTS with enable_cpu_backup=False
+    #   and snapshots a one-shot pinned host mirror (0 B D2H on pause).
+    if is_ced_split_target:
+        outer_region = nullcontext()
+    elif is_ced_draft:
+        outer_region = memory_saver_adapter.region(
+            GPU_MEMORY_TYPE_DECODER_WEIGHTS,
+            enable_cpu_backup=False,
+        )
+    else:
+        outer_region = memory_saver_adapter.region(
+            GPU_MEMORY_TYPE_WEIGHTS,
+            enable_cpu_backup=enable_cpu_backup,
+        )
+
     remote_instance_weight_info = None
     startup_weight_load = None
-    with memory_saver_adapter.region(
-        GPU_MEMORY_TYPE_WEIGHTS,
-        enable_cpu_backup=enable_cpu_backup,
-    ):
+    with outer_region:
         loader = get_model_loader(
             load_config=load_config,
             model_config=model_config,
@@ -443,6 +474,12 @@ def load_model_with_memory_saver(
             remote_instance_weight_info = (
                 loader.remote_instance_transfer_engine_weight_info
             )
+    if is_ced_draft:
+        from sglang.srt.mem_cache.ced_pinned_weight_mirror import (
+            get_global_ced_weight_mirror,
+        )
+
+        get_global_ced_weight_mirror().register_module("draft_worker", model)
     if (
         not is_draft_worker
         and get_exec().offload.ple_offload_embedding

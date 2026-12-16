@@ -3,7 +3,11 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import dataclasses
+import hashlib
+import hmac
+import ipaddress
 import logging
+import struct
 import threading
 import time
 from collections import defaultdict
@@ -297,6 +301,105 @@ class DeferredAbortAckState(msgspec.Struct):
     prefill_ranks: Set[int]
 
 
+DISAGG_ZMQ_AUTH_HEADER = b"MC_AUTH_V1:"
+DISAGG_ZMQ_HMAC_DIGEST_BYTES = 32
+
+
+def _is_loopback_bind_host(host: str) -> bool:
+    cleaned = (host or "").strip().strip("[]")
+    if cleaned.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def _compute_disagg_zmq_mac(token_bytes: bytes, frames: List[bytes]) -> bytes:
+    mac = hmac.new(token_bytes, digestmod=hashlib.sha256)
+    mac.update(struct.pack("<I", len(frames)))
+    for frame in frames:
+        mac.update(struct.pack("<I", len(frame)))
+        mac.update(frame)
+    return mac.digest()
+
+
+def sign_disagg_zmq_frames(
+    frames: List[bytes], token: Optional[str] = None
+) -> List[bytes]:
+    """Prepend an HMAC-SHA256 authentication frame when SGLANG_MOONCAKE_ZMQ_AUTH_TOKEN is set."""
+    eff_token = (
+        token if token is not None else envs.SGLANG_MOONCAKE_ZMQ_AUTH_TOKEN.get()
+    )
+    if not eff_token:
+        return list(frames)
+    frame_list = [bytes(f) for f in frames]
+    digest = _compute_disagg_zmq_mac(eff_token.encode("utf-8"), frame_list)
+    return [DISAGG_ZMQ_AUTH_HEADER + digest, *frame_list]
+
+
+def verify_disagg_zmq_frames(
+    frames: Optional[List[bytes]],
+    *,
+    token: Optional[str] = None,
+    max_total_bytes: Optional[int] = None,
+    max_frames: int = 32,
+) -> Optional[List[bytes]]:
+    """Validate ZMQ control-plane multipart bounds and optional HMAC-SHA256 frame (CVE-2026-112269)."""
+    if not frames:
+        return None
+    eff_token = (
+        token if token is not None else envs.SGLANG_MOONCAKE_ZMQ_AUTH_TOKEN.get()
+    )
+    eff_max_bytes = (
+        max_total_bytes
+        if max_total_bytes is not None
+        else envs.SGLANG_MOONCAKE_MAX_ZMQ_MSG_BYTES.get()
+    )
+    frame_cap = max_frames + (1 if eff_token else 0)
+    if len(frames) > frame_cap:
+        logger.warning(
+            "Dropping disagg ZMQ multipart with %d frames (cap=%d)",
+            len(frames),
+            frame_cap,
+        )
+        return None
+    total_bytes = sum(len(f) for f in frames)
+    if eff_max_bytes > 0 and total_bytes > eff_max_bytes:
+        logger.warning(
+            "Dropping oversized disagg ZMQ multipart (%d B > %d B cap)",
+            total_bytes,
+            eff_max_bytes,
+        )
+        return None
+    if eff_token:
+        expected_hdr_len = len(DISAGG_ZMQ_AUTH_HEADER) + DISAGG_ZMQ_HMAC_DIGEST_BYTES
+        if (
+            len(frames) < 2
+            or len(frames[0]) != expected_hdr_len
+            or not frames[0].startswith(DISAGG_ZMQ_AUTH_HEADER)
+        ):
+            logger.warning(
+                "Dropping unauthenticated disagg ZMQ message (missing MC_AUTH_V1 header)"
+            )
+            return None
+        provided_mac = frames[0][len(DISAGG_ZMQ_AUTH_HEADER) :]
+        payload = list(frames[1:])
+        expected_mac = _compute_disagg_zmq_mac(eff_token.encode("utf-8"), payload)
+        if not hmac.compare_digest(provided_mac, expected_mac):
+            logger.warning(
+                "Dropping disagg ZMQ message with invalid HMAC-SHA256 signature"
+            )
+            return None
+        return payload
+    if frames[0].startswith(DISAGG_ZMQ_AUTH_HEADER):
+        logger.warning(
+            "Dropping signed disagg ZMQ message because SGLANG_MOONCAKE_ZMQ_AUTH_TOKEN is unset on receiver"
+        )
+        return None
+    return list(frames)
+
+
 class SendRecord:
     """A room's sends queued for the transfer worker and finished by it, so a
     page move can tell when the engine is done with one send's rows."""
@@ -406,7 +509,12 @@ class CommonKVManager(BaseKVManager):
         )
         self.pp_size = get_parallel().pp_size
         self.pp_rank = self.kv_args.pp_rank
-        self.local_ip = get_local_ip_auto()
+        bind_host_override = envs.SGLANG_DISAGG_ZMQ_BIND_HOST.get()
+        self.local_ip = (
+            bind_host_override.strip()
+            if bind_host_override and bind_host_override.strip()
+            else get_local_ip_auto()
+        )
         if get_parallel().enable_kv_cache_sharding:
             kv_shard_group = get_kv_shard_group(is_mla_backend)
             self.kv_shard_rank = kv_shard_group.rank_in_group
@@ -448,6 +556,23 @@ class CommonKVManager(BaseKVManager):
         self.rank_port, self.server_socket = get_zmq_socket_on_host(
             self._zmq_ctx, zmq.PULL, host=self.local_ip
         )
+        rcvhwm = max(1, envs.SGLANG_MOONCAKE_ZMQ_RCVHWM.get())
+        max_msg_bytes = max(1024, envs.SGLANG_MOONCAKE_MAX_ZMQ_MSG_BYTES.get())
+        self.server_socket.setsockopt(zmq.RCVHWM, rcvhwm)
+        if hasattr(zmq, "MAXMSGSIZE"):
+            self.server_socket.setsockopt(zmq.MAXMSGSIZE, max_msg_bytes)
+        if (
+            self.disaggregation_mode == DisaggregationMode.PREFILL
+            and not envs.SGLANG_MOONCAKE_ZMQ_AUTH_TOKEN.get()
+            and not _is_loopback_bind_host(self.local_ip)
+        ):
+            logger.warning(
+                "CVE-2026-112269 mitigation advisory: Prefill ZMQ PULL control plane is "
+                "bound to non-loopback address %s:%s without SGLANG_MOONCAKE_ZMQ_AUTH_TOKEN. "
+                "Set SGLANG_MOONCAKE_ZMQ_AUTH_TOKEN and isolate via SGLANG_DISAGG_ZMQ_BIND_HOST.",
+                self.local_ip,
+                self.rank_port,
+            )
         logger.debug(f"kv manager bind to {self.local_ip}:{self.rank_port}")
 
         self.request_status: Union[Dict[int, KVPoll], PPConsensusStore] = {}
@@ -1288,18 +1413,26 @@ class CommonKVManager(BaseKVManager):
         if self.deferred_bootstrap is not None:
 
             def recv_bootstrap():
-                msg = socket.recv_multipart()
+                msg = verify_disagg_zmq_frames(socket.recv_multipart())
+                if msg is None:
+                    return None
                 return None if self._handle_bootstrap_message(msg) else msg
 
             return recv_bootstrap
         if not self.server_args.enable_pd_role_switch:
-            return socket.recv_multipart
+
+            def recv_verified():
+                return verify_disagg_zmq_frames(socket.recv_multipart())
+
+            return recv_verified
 
         poller = zmq.Poller()
         poller.register(socket, zmq.POLLIN)
 
         def recv():
-            return socket.recv_multipart() if poller.poll(timeout_ms) else None
+            if not poller.poll(timeout_ms):
+                return None
+            return verify_disagg_zmq_frames(socket.recv_multipart())
 
         return recv
 
@@ -1922,8 +2055,9 @@ class CommonKVManager(BaseKVManager):
         # Cached sockets are shared across sender threads and zmq sockets are
         # not thread-safe; serialize sends per endpoint.
         sock = self._connect(endpoint, is_ipv6=is_ipv6)
+        signed_parts = sign_disagg_zmq_frames(parts)
         with self._socket_send_locks[endpoint]:
-            sock.send_multipart(parts)
+            sock.send_multipart(signed_parts)
 
     def get_mha_kv_ptrs_with_pp(
         self, src_kv_ptrs: List[int], dst_kv_ptrs: List[int]
@@ -2798,12 +2932,14 @@ class CommonKVReceiver(BaseKVReceiver):
                 sock, lock = self._connect_to_bootstrap_server(info)
                 with lock:
                     sock.send_multipart(
-                        [
-                            b"BOOTSTRAP",
-                            str(self.bootstrap_room).encode("ascii"),
-                            self.kv_mgr.local_ip.encode("ascii"),
-                            str(self.kv_mgr.rank_port).encode("ascii"),
-                        ]
+                        sign_disagg_zmq_frames(
+                            [
+                                b"BOOTSTRAP",
+                                str(self.bootstrap_room).encode("ascii"),
+                                self.kv_mgr.local_ip.encode("ascii"),
+                                str(self.kv_mgr.rank_port).encode("ascii"),
+                            ]
+                        )
                     )
         except zmq.ZMQError:
             self.abort()
@@ -3050,7 +3186,7 @@ class CommonKVReceiver(BaseKVReceiver):
         try:
             sock, lock = self._connect_to_bootstrap_server(bootstrap_info)
             with lock:
-                sock.send_multipart(message)
+                sock.send_multipart(sign_disagg_zmq_frames(message))
         except zmq.ZMQError:
             self.kv_mgr.record_failure(
                 self.bootstrap_room,
@@ -3220,12 +3356,14 @@ class CommonKVReceiver(BaseKVReceiver):
                 sock, lock = self._connect_to_bootstrap_server(bootstrap_info)
                 with lock:
                     sock.send_multipart(
-                        AbortNotification(
-                            room=self.bootstrap_room,
-                            decode_ip=self.kv_mgr.local_ip,
-                            decode_port=self.kv_mgr.rank_port,
-                            generation=self._abort_generation,
-                        ).to_zmq()
+                        sign_disagg_zmq_frames(
+                            AbortNotification(
+                                room=self.bootstrap_room,
+                                decode_ip=self.kv_mgr.local_ip,
+                                decode_port=self.kv_mgr.rank_port,
+                                generation=self._abort_generation,
+                            ).to_zmq()
+                        )
                     )
                 logger.debug(
                     f"Sent abort notification for room {self.bootstrap_room} "

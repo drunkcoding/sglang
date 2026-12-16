@@ -35,6 +35,10 @@ async def run_pair(engine, prompts):
 
 
 def analyze(records, text, control):
+    # All tensor-parallel ranks log the release, while TP0 logs batch stats.
+    text = "\n".join(
+        line for line in text.splitlines() if not re.search(r"\bTP[1-9]\d*\b", line)
+    )
     events = list(
         re.finditer(
             r"Testing retraction\. #retracted_reqs: 1, #new_tokens_gained: (-?\d+)",
@@ -81,6 +85,9 @@ def probe(engine, prompts, log, root, stage):
         control = json.loads((root / "control.json").read_text())
     offset = log.stat().st_size
     records = engine.loop.run_until_complete(run_pair(engine, prompts))
+    # Keep the response evidence even if a scheduler log format changes.
+    with (root / f"{stage}.responses.json").open("x") as f:
+        json.dump(records, f)
     with log.open("rb") as f:
         f.seek(offset)
         report = analyze(records, f.read().decode(errors="replace"), control)

@@ -18,6 +18,12 @@ class TestRecovery(unittest.TestCase):
             + decode
         )
         result = analyze(forced, log, control)
+        distributed = log.replace(
+            event, "".join(f"[TP{i} PID77] {event}" for i in (2, 0, 1, 3))
+        )
+        self.assertEqual(analyze(forced, distributed, control), result)
+        with self.assertRaises(RuntimeError):
+            analyze(forced, distributed + "[TP0 PID77] " + event, control)
         self.assertEqual(result["post_retraction_prefill_rows"], 26)
         self.assertTrue(all(result["matched"].values()))
         self.assertEqual(result["verdict"], "recomputed")

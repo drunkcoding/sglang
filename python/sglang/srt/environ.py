@@ -320,6 +320,15 @@ class Envs:
     # Bitwise-exact, shape-guarded Qwen4 PLE decode fusion. Unsupported inputs
     # and phases fall back to the original implementation.
     SGLANG_ENABLE_QWEN4_PLE_FUSION = EnvBool(True)
+    # Overlap Qwen4-Exp DP-attention MoE gather/combine collectives with MoE
+    # compute via 2-chunk ping-pong on a dedicated comm stream (native dtype,
+    # no communication quantization). Supports both Eager SUM_LEN (all_gatherv /
+    # reduce_scatterv) and MAX_LEN / CUDA Graph (all_gather_into_tensor /
+    # reduce_scatter_tensor).
+    SGLANG_ENABLE_QWEN4_DP_MOE_PINGPONG = EnvBool(False)
+    # Minimum global gathered token count to activate Qwen4-Exp 2-chunk
+    # ping-pong DP-MoE overlap; smaller batches fall back to single-chunk.
+    SGLANG_QWEN4_DP_MOE_PINGPONG_MIN_TOKENS = EnvInt(1024)
     # --ple-offload-backend file: where the sparse, file-backed PLE table lives
     # (deterministic name, reused across restarts), whether prefill-sized
     # gathers hint the page cache first, and an escape hatch for the device

@@ -125,3 +125,12 @@ the output hashes match. Zero observed rows alone cannot certify complete
 state restoration. The last engine independently runs the H-only pressure
 test with the forced hook disabled. Check the verdict in forced.json even
 if the measurement process returns successfully.
+
+For a separate CPU fault injection run `python3 benchmark/cb_admission/qsa_roundtrip.py`
+from the checkout with the runtime on PYTHONPATH. It calls the PD
+`cpu_tensor` backup API on synthetic buffers with an unfinished compression
+group. It overwrites both the old and destination slots and restores into
+different KV, request and Mamba slots. A nonzero exit names any state
+that failed to round-trip. This diagnostic bypasses model construction
+and does not exercise network transfer or establish support for PD on a
+specific model.

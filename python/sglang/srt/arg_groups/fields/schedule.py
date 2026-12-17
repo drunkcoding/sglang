@@ -293,3 +293,32 @@ class Schedule(msgspec.Struct):
             "pipeline parallelism."
         ),
     ] = None
+
+    # -------------------------------------------------------------------------
+    # Cross-DP coordinated prefill packing
+    # -------------------------------------------------------------------------
+    min_prefill_compute_tokens: A[
+        Optional[int],
+        (
+            "Minimum scheduled prefill rows (per DP rank) before releasing a "
+            "prefill pass while decode is active. Unset or <= 0 disables "
+            "prefill packing. With DP attention, coordinates release across "
+            "all DP ranks."
+        ),
+    ] = None
+    dp_prefill_pack_min_ratio: A[
+        float,
+        (
+            "Cross-DP balance ratio alpha in [0.0, 1.0] for prefill packing. "
+            "Allows early release when total scheduled rows across DP ranks "
+            "reach min_prefill_compute_tokens * dp_size and "
+            "min_rows >= int(alpha * max_rows)."
+        ),
+    ] = 0.5
+    dp_prefill_pack_max_deferred_passes: A[
+        int,
+        (
+            "Maximum consecutive scheduler passes a prefill batch may be "
+            "deferred by prefill packing before force-releasing."
+        ),
+    ] = 8

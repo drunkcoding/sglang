@@ -234,6 +234,10 @@ from sglang.srt.managers.overlap_utils import (
     decide_needs_cpu_seq_lens,
     resolve_forward_inputs,
 )
+from sglang.srt.managers.dp_prefill_pack import (
+    DpPrefillPackCoordinator,
+    PrefillPack,
+)
 from sglang.srt.managers.prefill_delayer import (
     PrefillDelayer,
     PrefillDelayerSinglePassExecutor,
@@ -1518,6 +1522,16 @@ class Scheduler(
             self.prefill_delayer, token_usage=0.0
         ).finalize(actual_prefill_bs=0)
 
+    def _negotiate_dp_prefill_pack_idle(self, running_batch: ScheduleBatch) -> None:
+        if self.dp_prefill_pack_coordinator is None:
+            return
+        self.dp_prefill_pack_coordinator.negotiate(
+            can_prefill=False,
+            rows=0,
+            must_run=False,
+            has_running_decode=not running_batch.is_empty(),
+        )
+
     def _arm_prefill_decode_interval(self, batch: Optional[ScheduleBatch]) -> None:
         if self.prefill_decode_interval == 0 or batch is None:
             return
@@ -1589,6 +1603,31 @@ class Scheduler(
             and not get_schedule().disable_priority_preemption
             and not get_memory().enable_unified_memory
         )
+
+        self.dp_prefill_pack_coordinator: Optional[DpPrefillPackCoordinator] = None
+        min_prefill_compute = get_schedule().min_prefill_compute_tokens
+        if min_prefill_compute is not None and min_prefill_compute > 0:
+            if get_disagg().disaggregation_mode == "decode":
+                logger.info(
+                    "Ignoring --min-prefill-compute-tokens on decode engine "
+                    "(no prefill scheduling path)."
+                )
+            elif self.dllm_config is not None:
+                logger.info(
+                    "Ignoring --min-prefill-compute-tokens when dLLM scheduling is active."
+                )
+            else:
+                effective_min_tokens = (
+                    min(min_prefill_compute, self.chunked_prefill_size)
+                    if self.chunked_prefill_size is not None
+                    and self.chunked_prefill_size > 0
+                    else min_prefill_compute
+                )
+                self.dp_prefill_pack_coordinator = DpPrefillPackCoordinator(
+                    min_prefill_compute_tokens=effective_min_tokens,
+                    min_ratio=get_schedule().dp_prefill_pack_min_ratio,
+                    max_deferred_passes=get_schedule().dp_prefill_pack_max_deferred_passes,
+                )
 
         self.new_token_ratio_tracker = NewTokenRatioTracker.from_config()
 
@@ -4399,6 +4438,7 @@ class Scheduler(
         elif self._should_defer_prefill(running_batch):
             new_batch = None
             self._negotiate_prefill_delayer_while_deferring()
+            self._negotiate_dp_prefill_pack_idle(running_batch)
         else:
             prefill_plan = self.get_new_batch_prefill(running_batch)
             new_batch = prefill_plan.batch_to_run
@@ -4491,10 +4531,15 @@ class Scheduler(
                 self.prefill_delayer, token_usage=max_pool_usage
             )
 
+        pack_negotiated = [False]
         ret, running_batch = self._get_new_batch_prefill_raw(
             prefill_delayer_single_pass=prefill_delayer_single_pass,
             running_batch=running_batch,
+            pack_negotiated=pack_negotiated,
         )
+
+        if self.dp_prefill_pack_coordinator is not None and not pack_negotiated[0]:
+            self._negotiate_dp_prefill_pack_idle(running_batch)
 
         if self.prefill_delayer:
             observed_prefill_bs = prefill_delayer_single_pass.finalize(
@@ -4564,6 +4609,7 @@ class Scheduler(
         self,
         prefill_delayer_single_pass: Optional[PrefillDelayerSinglePassExecutor],
         running_batch: ScheduleBatch,
+        pack_negotiated: Optional[List[bool]] = None,
     ) -> Tuple[Optional[ScheduleBatch], ScheduleBatch]:
         # Check if the grammar is ready in the grammar queue
         if self.grammar_manager.has_waiting_grammars():
@@ -4659,6 +4705,11 @@ class Scheduler(
         else:
             prefill_tile_block_m = 64  # Fallback for non-Triton backends
 
+        prefill_pack = (
+            PrefillPack()
+            if (self.dp_prefill_pack_coordinator is not None and self.chunked_req is None)
+            else None
+        )
         adder = self.get_prefill_adder_class()(
             self.page_size,
             self.tree_cache,
@@ -4678,6 +4729,7 @@ class Scheduler(
             prefill_tile_block_m=prefill_tile_block_m,
             request_retirer=self.request_retirer,
             kv_awaiting_transfer=bool(self.disagg_prefill_transfer_queue),
+            prefill_pack=prefill_pack,
         )
 
         # The request between two chunks: in chunked_reqs, not in waiting_queue.
@@ -4889,6 +4941,27 @@ class Scheduler(
                 can_run_list=can_run_list, running_batch=running_batch, adder=adder
             )
             return None, running_batch
+
+        if self.dp_prefill_pack_coordinator is not None:
+            if pack_negotiated is not None:
+                pack_negotiated[0] = True
+            must_run = (
+                True
+                if prefill_pack is None
+                else prefill_pack.is_must_run(adder)
+            )
+            decision = self.dp_prefill_pack_coordinator.negotiate(
+                can_prefill=True,
+                rows=PrefillPack.scheduled_rows(adder),
+                must_run=must_run,
+                has_running_decode=not running_batch.is_empty(),
+            )
+            if not decision.release:
+                assert prefill_pack is not None
+                prefill_pack.rollback(adder, self._drop_unadmitted_match)
+                return None, running_batch
+            if prefill_pack is not None:
+                prefill_pack.commit(adder)
 
         can_run_set = set(can_run_list)
         retries = self.tree_cache.storage_prefetch_retries

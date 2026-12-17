@@ -186,6 +186,7 @@ def _get_processed_token_count(
 class _PLEBatch(msgspec.Struct, frozen=True):
     mode: ForwardMode
     use_decode_fast_path: bool
+    use_verify_fast_path: bool
     physical_tokens: int
     processed_tokens: int
     lengths: torch.Tensor
@@ -280,8 +281,17 @@ def _prepare_ple_batch(
     get_req_to_token_pool().ple_window_cache = None
     if mode.is_idle():
         return None
-    use_decode_fast_path = (
-        envs.SGLANG_ENABLE_QWEN4_PLE_FUSION.get() and mode.is_decode()
+    ple_fusion_enabled = envs.SGLANG_ENABLE_QWEN4_PLE_FUSION.get()
+    use_decode_fast_path = ple_fusion_enabled and mode.is_decode()
+    # Dense fixed-width verify rows (every token valid): true for CUDA graph
+    # verify and standard chain verify without ragged extend_seq_lens.
+    use_verify_fast_path = (
+        ple_fusion_enabled
+        and mode.is_target_verify()
+        and not (
+            forward_batch.forward_mode.is_target_verify()
+            and forward_batch.extend_seq_lens is not None
+        )
     )
 
     if input_ids.dim() > 1:
@@ -351,8 +361,8 @@ def _prepare_ple_batch(
         token_offsets = positions - query_start_loc.index_select(0, req_indices)
 
     sequence_count = lengths.shape[0]
-    if use_decode_fast_path:
-        # One token per decode row: every offset is valid, no index-select needed.
+    if use_decode_fast_path or use_verify_fast_path:
+        # Every offset is valid in dense decode or fixed-width verify rows.
         valid_tokens = torch.ones(
             processed_tokens, dtype=torch.bool, device=tokens.device
         )
@@ -378,6 +388,16 @@ def _prepare_ple_batch(
                 state_indices,
                 torch.zeros_like(state_indices),
             )
+    elif use_verify_fast_path:
+        if out_cache_loc is not None:
+            state_indices = torch.where(
+                out_cache_loc[:processed_tokens]
+                .reshape(sequence_count, row_width)
+                .ne(0)
+                .any(dim=1),
+                state_indices,
+                torch.zeros_like(state_indices),
+            )
     else:
         valid = lengths.ne(0)
         if out_cache_loc is not None and mode.is_decode():
@@ -397,6 +417,9 @@ def _prepare_ple_batch(
             # One token per decode row:
             # this view is the padded tensor the general path would materialize.
             padded = tokens.unsqueeze(1)
+        elif use_verify_fast_path:
+            # Fixed-width dense verify rows: direct view avoids new_full + scatter + where.
+            padded = tokens.view(sequence_count, row_width)
         else:
             padded = tokens.new_full((sequence_count, row_width), ngram_eos_token_id)
             if processed_tokens:
@@ -420,6 +443,7 @@ def _prepare_ple_batch(
     return _PLEBatch(
         mode=mode,
         use_decode_fast_path=use_decode_fast_path,
+        use_verify_fast_path=use_verify_fast_path,
         physical_tokens=physical_tokens,
         processed_tokens=processed_tokens,
         lengths=lengths,
@@ -446,23 +470,26 @@ def _commit_ple_batch(batch: Optional[_PLEBatch], forward_batch: ForwardBatch) -
     context_len = context.shape[1] - batch.row_width
     if batch.mode.is_target_verify():
         step_contexts = context.unfold(1, context_len, 1)[:, 1:]
-        valid_steps = batch.valid_tokens.reshape(
-            batch.lengths.shape[0], batch.row_width
-        )
         dst_indices_raw = select_verify_intermediate_state_indices(
             None,
             forward_batch.req_pool_indices,
             batch.lengths.ne(0),
             pool.size,
         )
-        ngram.set_intermediate_context(
-            torch.where(
-                valid_steps.unsqueeze(-1),
-                step_contexts,
-                torch.full_like(step_contexts, batch.ngram_eos_token_id),
-            ),
-            dst_indices_raw,
-        )
+        if batch.use_verify_fast_path:
+            ngram.set_intermediate_context(step_contexts, dst_indices_raw)
+        else:
+            valid_steps = batch.valid_tokens.reshape(
+                batch.lengths.shape[0], batch.row_width
+            )
+            ngram.set_intermediate_context(
+                torch.where(
+                    valid_steps.unsqueeze(-1),
+                    step_contexts,
+                    torch.full_like(step_contexts, batch.ngram_eos_token_id),
+                ),
+                dst_indices_raw,
+            )
         return
 
     if batch.use_decode_fast_path:
@@ -926,6 +953,10 @@ class Qwen4ExpNGramEmbedding(nn.Module):
         else:
             if batch.use_decode_fast_path:
                 contexts = batch.ngram_context
+            elif batch.use_verify_fast_path:
+                contexts = batch.ngram_context.unfold(1, self.ngram_size, 1).reshape(
+                    batch.processed_tokens, self.ngram_size
+                )
             else:
                 contexts = batch.ngram_context.unfold(1, self.ngram_size, 1)[
                     batch.req_indices, batch.token_offsets
@@ -1340,10 +1371,15 @@ class Qwen4ExpPLELayer(nn.Module):
             return F.silu(conv_output)
 
         state = conv_state.index_select(0, batch.state_indices).to(dtype=x.dtype)
-        padded_seq = x.new_zeros(
-            (batch.lengths.shape[0], batch.row_width, self.conv_channels)
-        )
-        padded_seq[batch.req_indices, batch.token_offsets] = x
+        if batch.use_verify_fast_path:
+            padded_seq = x.view(
+                batch.lengths.shape[0], batch.row_width, self.conv_channels
+            )
+        else:
+            padded_seq = x.new_zeros(
+                (batch.lengths.shape[0], batch.row_width, self.conv_channels)
+            )
+            padded_seq[batch.req_indices, batch.token_offsets] = x
         conv_input = torch.cat([state, padded_seq.transpose(1, 2)], dim=-1)
         # Decode/verify use the graph-capturable NPU kernel. Its output is
         # already [B, W, C]; ordinary prefill retains native convolution.
@@ -1384,14 +1420,15 @@ class Qwen4ExpPLELayer(nn.Module):
                             0,
                         )
                     )
-                valid_steps = batch.valid_tokens.reshape(
-                    batch.lengths.shape[0], batch.row_width, 1, 1
-                )
-                intermediate_state = torch.where(
-                    valid_steps,
-                    intermediate_state,
-                    torch.zeros_like(intermediate_state),
-                )
+                if not batch.use_verify_fast_path:
+                    valid_steps = batch.valid_tokens.reshape(
+                        batch.lengths.shape[0], batch.row_width, 1, 1
+                    )
+                    intermediate_state = torch.where(
+                        valid_steps,
+                        intermediate_state,
+                        torch.zeros_like(intermediate_state),
+                    )
                 intermediate_state = intermediate_state.to(
                     dtype=intermediate_cache.dtype
                 )
@@ -1433,6 +1470,10 @@ class Qwen4ExpPLELayer(nn.Module):
                     dtype=conv_state.dtype
                 )
 
+        if batch.use_verify_fast_path:
+            return F.silu(
+                conv_output.reshape(batch.processed_tokens, self.conv_channels)
+            )
         return F.silu(conv_output[batch.req_indices, batch.token_offsets])
 
     def forward_idle(self, forward_batch: ForwardBatch) -> None:
@@ -1626,7 +1667,7 @@ class Qwen4ExpPLELayer(nn.Module):
                 group=get_parallel().tp_group,
             )
             output = gated_value + conv_output
-            if not batch.use_decode_fast_path:
+            if not (batch.use_decode_fast_path or batch.use_verify_fast_path):
                 valid_tokens = layernorm_sp.shard_token_rows(
                     _pad_token_rows(
                         batch.valid_tokens.unsqueeze(-1), batch.physical_tokens
@@ -1641,7 +1682,7 @@ class Qwen4ExpPLELayer(nn.Module):
             return output
         conv_output = self._short_conv(gated_value_normed, forward_batch, batch)
         output = gated_value + conv_output
-        if not batch.use_decode_fast_path:
+        if not (batch.use_decode_fast_path or batch.use_verify_fast_path):
             output = torch.where(
                 batch.valid_tokens.unsqueeze(-1),
                 output,

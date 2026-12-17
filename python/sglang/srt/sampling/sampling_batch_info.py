@@ -17,7 +17,7 @@ from sglang.srt.constrained.base_grammar_backend import (
 )
 from sglang.srt.environ import envs
 from sglang.srt.platforms import current_platform
-from sglang.srt.runtime_context import get_exec, get_parallel, get_schedule, get_spec
+from sglang.srt.runtime_context import get_exec, get_schedule, get_spec
 from sglang.srt.sampling.custom_logit_processor import (
     UOCR_PAGE_GUARD_PROCESSOR,
     CustomLogitProcessor,
@@ -774,7 +774,6 @@ def _fast_copy_enabled() -> bool:
         and (get_spec().speculative_algorithm or "").upper() == "EAGLE"
         and (get_spec().speculative_eagle_topk or 1) == 1
         and not get_schedule().disable_overlap_schedule
-        and get_parallel().moe_ep_size == 1
     )
 
 

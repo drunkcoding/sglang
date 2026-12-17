@@ -49,14 +49,23 @@ class EaglePostVerifyGraphs:
         simulated_acc_len_rng: torch.Generator,
         speculative_runtime_hooks: Any = STOCK_SPECULATIVE_RUNTIME_HOOKS,
     ):
+        from sglang.srt.runtime_context import get_parallel
+
+        parallel = get_parallel()
         self._target_worker = target_worker
         self._speculative_runtime_hooks = speculative_runtime_hooks
+        self._attn_dp_enabled = bool(parallel.attn_dp_enabled)
+        # Under DP-Attention with attn_tp_size=1, eagle_sample has zero collectives
+        # when logits are unsharded, so each DP rank can capture independently
+        # without entering global TP parallel_state.graph_capture().
+        local_capture_only = self._attn_dp_enabled and parallel.attn_tp_size == 1
         # Whether the commit writes recurrent state slots; resolved at first use.
         self._stages_state_slots: Optional[bool] = None
         self._graphs = _PostVerifyGraphs(
             body=self._body,
             commit=self._commit,
             sim_rng=simulated_acc_len_rng,
+            local_capture_only=local_capture_only,
         )
 
     def run(
@@ -144,6 +153,12 @@ class EaglePostVerifyGraphs:
             # compute_spec_logprobs reads the gathered logits off logits_output
             or (
                 batch.return_logprob
+                and logits_output.next_token_logits_vocab_shard is not None
+            )
+            # DP-Attention ranks run per-rank batch sizes and must not capture
+            # global-TP sharded-verify collectives inside a local post-verify graph.
+            or (
+                self._attn_dp_enabled
                 and logits_output.next_token_logits_vocab_shard is not None
             )
         ):
@@ -327,8 +342,16 @@ class _PostVerifyGraphs:
     and outputs alternate, so one round's outputs stay valid while the host consumes
     them; the mamba state commit replays on a side stream until join()."""
 
-    def __init__(self, *, body: Callable, commit: Callable, sim_rng: torch.Generator):
+    def __init__(
+        self,
+        *,
+        body: Callable,
+        commit: Callable,
+        sim_rng: torch.Generator,
+        local_capture_only: bool = False,
+    ):
         self._body, self._commit = body, commit
+        self._local_capture_only = local_capture_only
         # forced acceptance lengths: the worker's one stream, from which SGLang's eager
         # verify draws too; once per round, whatever else uses the global RNG
         self._sim_rng = sim_rng
@@ -462,14 +485,23 @@ class _PostVerifyGraphs:
             self._side_stream = torch.cuda.Stream()
             self._main_done, self._commit_done = torch.cuda.Event(), torch.cuda.Event()
         graph = torch.cuda.CUDAGraph()
-        with graph_capture(stream=torch.cuda.current_stream()) as ctx:
+        if self._local_capture_only:
             with torch.cuda.graph(
                 graph,
                 pool=self._pool,
-                stream=ctx.stream,
+                stream=torch.cuda.current_stream(),
                 capture_error_mode="thread_local",
             ):
                 outputs = self._body(slot)
+        else:
+            with graph_capture(stream=torch.cuda.current_stream()) as ctx:
+                with torch.cuda.graph(
+                    graph,
+                    pool=self._pool,
+                    stream=ctx.stream,
+                    capture_error_mode="thread_local",
+                ):
+                    outputs = self._body(slot)
         # Captured after the main graph in the same pool and replayed after it.
         commit_graph = torch.cuda.CUDAGraph()
         self._side_stream.wait_stream(torch.cuda.current_stream())

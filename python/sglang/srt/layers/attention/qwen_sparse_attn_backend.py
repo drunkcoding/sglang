@@ -294,6 +294,7 @@ class QwenSparseAttnBackend(AttentionBackend):
     def __init__(self, runner=None) -> None:
         self.runner = runner
         self.token_to_kv_pool = getattr(runner, "token_to_kv_pool", None)
+        self._direct_verify = envs.SGLANG_ENABLE_QSA_DIRECT_VERIFY.get() and is_sm120()
         self._direct_decode = envs.SGLANG_ENABLE_QSA_DIRECT_DECODE.get() and is_sm120()
         self._fused_kv_pool_eligible = self._supports_fused_kv_pool(
             self.token_to_kv_pool
@@ -1575,10 +1576,17 @@ class QwenSparseAttnBackend(AttentionBackend):
         metadata = self._resolve_metadata(forward_batch)
         if metadata.sequence_lengths.numel() != rows:
             return None
+        direct_verify = (
+            self._direct_verify
+            and mode.is_target_verify()
+            and 2 <= width <= 4
+            and getattr(forward_batch.spec_info, "topk", None) == 1
+        )
         if (
-            self._direct_decode
-            and mode.is_decode()
-            and rows >= 128
+            (
+                direct_verify
+                or (self._direct_decode and mode.is_decode() and rows >= 128)
+            )
             and kc.dtype == torch.bfloat16
             and kc.shape[1] == 1
             and layer.tp_q_head_num in (4, 8)
@@ -1619,6 +1627,7 @@ class QwenSparseAttnBackend(AttentionBackend):
                     metadata.sequence_lengths,
                     positions,
                     layer.scaling,
+                    width=width,
                 ).reshape(rows, -1)
         return self._forward_trtllm_sparse(
             q.reshape(rows, layer.tp_q_head_num, layer.head_dim),

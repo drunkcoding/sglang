@@ -486,6 +486,16 @@ def _prepare_fused_moe_run(
         dtype=hidden_states.dtype,
     )
 
+    unquantized = not (
+        use_fp8_w8a8 or use_int8_w8a8 or use_int8_w8a16 or use_int4_w4a16
+    )
+    input_dtype = (
+        hidden_states.dtype
+        if unquantized
+        and hidden_states.dtype == w1.dtype == w2.dtype == torch.bfloat16
+        else None
+    )
+
     config, (down_config, _) = try_get_optimal_moe_config(
         w1.shape,
         (w2.shape[0], w2.shape[1], w2.shape[2] - padded_size),
@@ -495,6 +505,7 @@ def _prepare_fused_moe_run(
         block_shape=block_shape,
         per_channel_quant=per_channel_quant,
         return_down_config=True,
+        input_dtype=input_dtype,
     )
     # Copy config to avoid mutating the lru_cached dict returned by
     # get_moe_configs; we pop USE_TMA below.

@@ -9,12 +9,21 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 import triton
 
+from sglang.srt.batch_invariant_ops import is_batch_invariant_mode_enabled
+from sglang.srt.environ import envs
 from sglang.srt.runtime_context import get_exec
-from sglang.srt.utils import get_device_name, is_hip
+from sglang.srt.utils import get_device_name, is_hip, is_sm120
 
 logger = logging.getLogger(__name__)
 _is_hip = is_hip()
 _LOW_SMEM_FP8_DEFAULT_CUTOFF_BYTES = 128 * 1024
+_SM120_QWEN4_TRITON_TILE = {
+    "BLOCK_SIZE_M": 64,
+    "BLOCK_SIZE_N": 128,
+    "BLOCK_SIZE_K": 64,
+    "GROUP_SIZE_M": 4,
+}
+_SM120_QWEN4_DEVICE_NAME = "NVIDIA RTX PRO 5000 72GB Blackwell"
 
 
 @functools.lru_cache(maxsize=None)
@@ -261,6 +270,38 @@ def get_default_config(
     return config
 
 
+def _should_use_sm120_qwen4_triton_tile(
+    w1_shape: Tuple[int, ...],
+    w2_shape: Tuple[int, ...],
+    top_k: int,
+    dtype: Optional[str],
+    M: int,
+    *,
+    input_dtype: Optional[torch.dtype],
+    is_marlin: bool,
+    block_shape: Optional[List[int]],
+    per_channel_quant: bool,
+    lookup_active: bool,
+) -> bool:
+    return (
+        envs.SGLANG_SM120_QWEN4_TRITON_TILE.get()
+        and not lookup_active
+        and not get_exec().deterministic.enable_deterministic_inference
+        and not is_batch_invariant_mode_enabled()
+        and dtype is None
+        and input_dtype == torch.bfloat16
+        and not is_marlin
+        and block_shape is None
+        and not per_channel_quant
+        and tuple(w1_shape) == (512, 512, 2560)
+        and tuple(w2_shape) == (512, 2560, 256)
+        and top_k == 10
+        and 513 <= M <= 3276
+        and is_sm120()
+        and get_device_name(torch.cuda.current_device()) == _SM120_QWEN4_DEVICE_NAME
+    )
+
+
 def try_get_optimal_moe_config(
     w1_shape: Tuple[int, ...],
     w2_shape: Tuple[int, ...],
@@ -271,6 +312,7 @@ def try_get_optimal_moe_config(
     block_shape: Optional[List[int]] = None,
     per_channel_quant: bool = False,
     return_down_config: bool = False,
+    input_dtype: Optional[torch.dtype] = None,
 ):
     from sglang.srt.layers.moe.moe_runner.triton_utils import (
         get_config,
@@ -278,7 +320,8 @@ def try_get_optimal_moe_config(
     )
 
     lookup = get_config_lookup()
-    if lookup is not None:
+    lookup_active = lookup is not None
+    if lookup_active:
         M, top_k = lookup
     down_config = None
     max_block_m = None
@@ -299,16 +342,7 @@ def try_get_optimal_moe_config(
             per_channel_quant=per_channel_quant,
             down_moe=False,
         )
-
-        if configs:
-            # If an optimal configuration map has been found, look up the
-            # optimal config
-            config = configs[min(configs.keys(), key=lambda x: abs(x - M))]
-        else:
-            # Else use the default config
-            config = get_default_config(
-                M, E, N, w1_shape[2], top_k, dtype, is_marlin, block_shape
-            )
+        down_configs = None
         if return_down_config:
             down_configs = get_moe_configs(
                 E,
@@ -319,14 +353,49 @@ def try_get_optimal_moe_config(
                 per_channel_quant=per_channel_quant,
                 down_moe=True,
             )
-            if down_configs:
-                down_config = down_configs[
-                    min(down_configs.keys(), key=lambda x: abs(x - M))
-                ]
-                down_config = dict(**down_config)
-                max_block_m = max(
-                    [cfg["BLOCK_SIZE_M"] for cfg in down_configs.values()]
+
+        if configs:
+            # If an optimal configuration map has been found, look up the
+            # optimal config
+            config = configs[min(configs.keys(), key=lambda x: abs(x - M))]
+        else:
+            use_tile = _should_use_sm120_qwen4_triton_tile(
+                w1_shape,
+                w2_shape,
+                top_k,
+                dtype,
+                M,
+                input_dtype=input_dtype,
+                is_marlin=is_marlin,
+                block_shape=block_shape,
+                per_channel_quant=per_channel_quant,
+                lookup_active=lookup_active,
+            )
+            if use_tile and not return_down_config:
+                # Down configs were not requested above; the gate requires no
+                # tuned config in either direction.
+                down_configs = get_moe_configs(
+                    E,
+                    N,
+                    dtype,
+                    block_n,
+                    block_k,
+                    per_channel_quant=per_channel_quant,
+                    down_moe=True,
                 )
+            if use_tile and not down_configs:
+                config = dict(_SM120_QWEN4_TRITON_TILE)
+            else:
+                # Else use the default config
+                config = get_default_config(
+                    M, E, N, w1_shape[2], top_k, dtype, is_marlin, block_shape
+                )
+        if return_down_config and down_configs:
+            down_config = down_configs[
+                min(down_configs.keys(), key=lambda x: abs(x - M))
+            ]
+            down_config = dict(**down_config)
+            max_block_m = max([cfg["BLOCK_SIZE_M"] for cfg in down_configs.values()])
     if return_down_config:
         if (
             down_config is not None

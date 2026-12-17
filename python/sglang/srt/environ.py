@@ -1429,6 +1429,9 @@ class Envs:
     # Enable Cluster Launch Control (CLC) dynamic persistent tile scheduling
     # for SM120 MoE kernels to flatten tail waves across skewed experts.
     SGLANG_SM120_MOE_ENABLE_CLC = EnvBool(False)
+    # Opt-in 64x128x64 GROUP_SIZE_M=4 Triton BF16 fallback tile for Qwen4 MoE on
+    # SM120 when neither up nor down has a tuned config file.
+    SGLANG_SM120_QWEN4_TRITON_TILE = EnvBool(False)
     # Enable disjoint dual CUDA Green Contexts (Main + Side SM partitions) to
     # prevent SM contention between MoE main-stream and Qwen4 side-stream ops.
     SGLANG_ENABLE_GREEN_CTX = EnvBool(False)

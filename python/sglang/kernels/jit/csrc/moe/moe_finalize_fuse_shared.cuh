@@ -11,6 +11,11 @@
 // get the rest; that is what keeps a top-k 16 decode batch in one wave.
 // Past two resident waves a persistent variant walks several tokens per CTA,
 // loading the next token's route while the current gathers are in flight.
+//
+// The gated variant reuses the same loop, then rounds the routed sum to bf16
+// before the FP32 shared FMA: out = bf16(fmaf(gate, shared, float(bf16(routed))))
+// with the FP32 sigmoid gate read after the PDL wait, matching the kGatedShared
+// epilogue of distributed/all_reduce_fusion.cuh.
 
 #include <sgl_kernel/tensor.h>
 #include <sgl_kernel/utils.h>
@@ -71,6 +76,7 @@ struct Params {
   const int32_t* __restrict__ permuted_idx;
   const void* __restrict__ expert_weights;
   const bf16_t* __restrict__ shared;
+  const float* __restrict__ shared_gate;  // FP32 sigmoid gate per token (gated variant)
   bf16_t* __restrict__ out;
   int64_t out_stride;     // elements per output row
   uint32_t gemm2_stride;  // elements per gemm2_out row
@@ -79,7 +85,7 @@ struct Params {
   bool route_before_wait;  // see MoeFinalizeKernel
 };
 
-template <typename TW, uint32_t K, uint32_t kVec, bool kHasShared>
+template <typename TW, uint32_t K, uint32_t kVec, bool kHasShared, bool kGatedShared = false>
 struct Token {
   using wbits_t = std::conditional_t<sizeof(TW) == 2, uint16_t, uint32_t>;
   // -0.0 of the weight type
@@ -88,14 +94,20 @@ struct Token {
   int32_t row;      // lane k < K: permuted row of slot k
   uint32_t weight;  // lane k < K: bits of the weight of slot k in its own type, -0.0 for a skipped slot
   AlignedVector<bf16x2_t, kVec / 2> shared;
+  float gate;  // kGatedShared: precomputed FP32 sigmoid gate, loaded after the PDL wait
 
   SGL_DEVICE void load(const Params& p, const uint32_t token, const uint32_t chunk, const uint32_t lane_id) {
     load_shared(p, token, chunk);
+    load_gate(p, token);
     load_route(p, token, lane_id);
   }
 
   SGL_DEVICE void load_shared(const Params& p, const uint32_t token, const uint32_t chunk) {
     if constexpr (kHasShared) shared.load(p.shared + token * (int64_t{p.num_chunks} * kVec), chunk);
+  }
+
+  SGL_DEVICE void load_gate(const Params& p, const uint32_t token) {
+    if constexpr (kHasShared && kGatedShared) gate = p.shared_gate[token];
   }
 
   SGL_DEVICE void load_route(const Params& p, const uint32_t token, const uint32_t lane_id) {
@@ -117,12 +129,14 @@ struct Token {
 // route_before_wait: the caller guarantees that the route was complete when
 // this kernel launched, so it loads before the PDL wait. The shared row always
 // loads after the wait: in a CUDA graph, its cross-stream join is a PDL edge too.
-template <typename TW, uint32_t K, uint32_t kVec, bool kPersistent, bool kHasShared, bool kUsePDL>
+template <typename TW, uint32_t K, uint32_t kVec, bool kPersistent, bool kHasShared, bool kUsePDL,
+          bool kGatedShared = false>
 __global__ __launch_bounds__(kBlockSize, 1) void finalize_kernel(const __grid_constant__ Params p) {
   static_assert(K <= 32, "the route is spread over one warp");
+  static_assert(!kGatedShared || kHasShared, "the gated epilogue needs the shared row");
   constexpr uint32_t kPairs = kVec / 2;
   using pairs_t = AlignedVector<bf16x2_t, kPairs>;
-  using token_t = Token<TW, K, kVec, kHasShared>;
+  using token_t = Token<TW, K, kVec, kHasShared, kGatedShared>;
   const uint32_t lane_id = threadIdx.x % 32;
   const uint32_t chunk = blockIdx.x * kBlockSize + threadIdx.x;
   // Lanes past the row compute on its last chunk and skip the store, so that
@@ -136,6 +150,7 @@ __global__ __launch_bounds__(kBlockSize, 1) void finalize_kernel(const __grid_co
   cur.load_route(p, token, lane_id);
   if (p.route_before_wait) PDLWaitPrimary<kUsePDL>();
   cur.load_shared(p, token, safe_chunk);
+  cur.load_gate(p, token);
   do {
     pairs_t in[K];
 #pragma unroll
@@ -180,10 +195,19 @@ __global__ __launch_bounds__(kBlockSize, 1) void finalize_kernel(const __grid_co
     for (uint32_t e = 0; e < kPairs; ++e) {
       if constexpr (kHasShared) {
         const auto sh = cast<fp32x2_t>(cur.shared[e]);
-        acc[e].x += sh.x;
-        acc[e].y += sh.y;
+        if constexpr (kGatedShared) {
+          // Two deliberate roundings, like kGatedShared: round the routed sum
+          // to bf16, then FMA the FP32 gate into the shared row.
+          const auto routed = cast<fp32x2_t>(cast<bf16x2_t>(acc[e]));
+          out[e] = cast<bf16x2_t>(fp32x2_t{fmaf(cur.gate, sh.x, routed.x), fmaf(cur.gate, sh.y, routed.y)});
+        } else {
+          acc[e].x += sh.x;
+          acc[e].y += sh.y;
+          out[e] = cast<bf16x2_t>(acc[e]);
+        }
+      } else {
+        out[e] = cast<bf16x2_t>(acc[e]);
       }
-      out[e] = cast<bf16x2_t>(acc[e]);
     }
     if (chunk < p.num_chunks) out.store(p.out + token * p.out_stride, chunk);
 
@@ -200,10 +224,13 @@ __global__ __launch_bounds__(kBlockSize, 1) void finalize_kernel(const __grid_co
 
 // One token per CTA row while the grid fits one resident wave, the persistent
 // kernel past it.
-template <typename TW, uint32_t K, uint32_t kVec, bool kHasShared, bool kUsePDL>
+template <typename TW, uint32_t K, uint32_t kVec, bool kHasShared, bool kUsePDL, bool kGatedShared = false>
 struct MoeFinalizeKernel {
+  static_assert(!kGatedShared || kHasShared, "the gated epilogue needs the shared row");
+
   template <bool kPersistent>
-  static constexpr auto kernel = device::moe_finalize::finalize_kernel<TW, K, kVec, kPersistent, kHasShared, kUsePDL>;
+  static constexpr auto kernel =
+      device::moe_finalize::finalize_kernel<TW, K, kVec, kPersistent, kHasShared, kUsePDL, kGatedShared>;
 
   static void
   run(const tvm::ffi::TensorView out,
@@ -212,6 +239,38 @@ struct MoeFinalizeKernel {
       const tvm::ffi::TensorView expert_weights,
       const tvm::ffi::Optional<tvm::ffi::TensorView> shared,
       const bool route_before_wait) {
+    static_assert(!kGatedShared, "the gated kernel is run through run_shared_gate");
+    if (shared.has_value()) {
+      const auto shared_view = shared.value();
+      run_impl(out, gemm2_out, permuted_idx, expert_weights, &shared_view, route_before_wait, nullptr);
+    } else {
+      run_impl(out, gemm2_out, permuted_idx, expert_weights, nullptr, route_before_wait, nullptr);
+    }
+  }
+
+  // out[t] = bf16(fmaf(shared_gate[t], float(shared[t]), float(bf16(routed[t])))).
+  // The routed sum is rounded to bf16 before the FP32 FMA; shared_gate is a
+  // [T] FP32 sigmoid vector produced by a predecessor kernel, so every input
+  // (including the gate) is read after the PDL wait.
+  static void
+  run_shared_gate(const tvm::ffi::TensorView out,
+                  const tvm::ffi::TensorView gemm2_out,
+                  const tvm::ffi::TensorView permuted_idx,
+                  const tvm::ffi::TensorView expert_weights,
+                  const tvm::ffi::TensorView shared,
+                  const tvm::ffi::TensorView shared_gate) {
+    static_assert(kGatedShared && kHasShared, "run_shared_gate needs the gated kernel");
+    run_impl(out, gemm2_out, permuted_idx, expert_weights, &shared, /*route_before_wait=*/false, &shared_gate);
+  }
+
+  static void
+  run_impl(const tvm::ffi::TensorView out,
+           const tvm::ffi::TensorView gemm2_out,
+           const tvm::ffi::TensorView permuted_idx,
+           const tvm::ffi::TensorView expert_weights,
+           const tvm::ffi::TensorView* shared,
+           const bool route_before_wait,
+           const tvm::ffi::TensorView* shared_gate) {
     using namespace host;
     using device::moe_finalize::kBlockSize;
     constexpr uint32_t kMaxGridY = 65535;
@@ -241,12 +300,20 @@ struct MoeFinalizeKernel {
         .with_device(device)
         .verify(expert_weights);
     if constexpr (kHasShared) {
-      CHECK_HOST(shared.has_value()) << "moe_finalize: built for a shared output";
+      CHECK_HOST(shared != nullptr) << "moe_finalize: built for a shared output";
       TensorMatcher({T, H})  // shared
           .with_dtype<bf16_t>()
           .with_device(device)
           .ensure_alignment(kVecBytes)
-          .verify(shared.value());
+          .verify(*shared);
+    }
+    if constexpr (kGatedShared) {
+      CHECK_HOST(shared_gate != nullptr) << "moe_finalize: gated kernel needs shared_gate";
+      TensorMatcher({T})  // shared_gate
+          .with_strides({1})
+          .with_dtype<fp32_t>()
+          .with_device(device)
+          .verify(*shared_gate);
     }
     const auto num_tokens = static_cast<uint32_t>(T.unwrap());
     const auto hidden = H.unwrap();
@@ -260,7 +327,8 @@ struct MoeFinalizeKernel {
         .gemm2_out = static_cast<const bf16_t*>(gemm2_out.data_ptr()),
         .permuted_idx = static_cast<const int32_t*>(permuted_idx.data_ptr()),
         .expert_weights = expert_weights.data_ptr(),
-        .shared = kHasShared ? static_cast<const bf16_t*>(shared.value().data_ptr()) : nullptr,
+        .shared = kHasShared ? static_cast<const bf16_t*>(shared->data_ptr()) : nullptr,
+        .shared_gate = kGatedShared ? static_cast<const float*>(shared_gate->data_ptr()) : nullptr,
         .out = static_cast<bf16_t*>(out.data_ptr()),
         .out_stride = out.stride(0),
         .gemm2_stride = static_cast<uint32_t>(gemm2_out.stride(0)),

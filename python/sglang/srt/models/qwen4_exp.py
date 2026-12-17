@@ -1269,9 +1269,16 @@ class Qwen4ExpPLELayer(nn.Module):
             bias=False,
         )
         nn.init.zeros_(self.conv1d.weight)
-        self._prefetch_stream = (
-            torch.get_device_module().Stream() if config.ple_offload_embedding else None
-        )
+        if config.ple_offload_embedding:
+            from sglang.srt.runtime_context import get_stream
+
+            self._prefetch_stream = (
+                get_stream("ple_prefetch")
+                if envs.SGLANG_ENABLE_GREEN_CTX.get()
+                else torch.get_device_module().Stream()
+            )
+        else:
+            self._prefetch_stream = None
         self._graph_prefetch_buffers = {}
         self._eager_prefetch_buffer = None
         self._prefetch_state = None
@@ -2328,6 +2335,10 @@ class Qwen4ExpModel(Qwen3_5ForCausalLM):
         prefix: str = "",
         is_nextn: bool = False,
     ) -> None:
+        if _is_cuda and envs.SGLANG_ENABLE_GREEN_CTX.get():
+            from sglang.srt.utils.green_ctx import maybe_init_qwen4_green_ctx_streams
+
+            maybe_init_qwen4_green_ctx_streams()
         super().__init__(config, quant_config, prefix, is_nextn)
         self.hc_count = config.hc_count
         self.hidden_size = config.hidden_size

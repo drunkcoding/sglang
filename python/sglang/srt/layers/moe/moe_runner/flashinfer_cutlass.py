@@ -276,6 +276,31 @@ def _prepare_input(
     return x, x_sf, output_dtype, output_col
 
 
+def sm120_cutlass_moe_enable_pdl(num_tokens: int) -> bool:
+    """Enable PDL on SM120 CUTLASS MoE for small/medium token counts to hide
+    inter-kernel drain bubbles without causing register/SMEM contention on
+    full-SM prefills."""
+    if not is_sm120() or not envs.SGLANG_SM120_MOE_ENABLE_PDL.get():
+        return False
+    max_tokens = envs.SGLANG_SM120_MOE_PDL_MAX_TOKENS.get()
+    return 0 < num_tokens <= max_tokens
+
+
+def _cutlass_fused_moe_pdl_kwargs(fn, num_tokens: int) -> dict:
+    """Pass enable_pdl to FlashInfer cutlass_fused_moe only when supported."""
+    import inspect
+
+    if not sm120_cutlass_moe_enable_pdl(num_tokens):
+        return {}
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "enable_pdl" in params:
+        return {"enable_pdl": True}
+    return {}
+
+
 def _sm120_mtp_mma_supported() -> bool:
     import os
 
@@ -336,6 +361,7 @@ def _run_flashinfer_cutlass(
             pair_w2_weight=quant_info.pair_w2_weight,
             # Preserve FlashInfer target/draft tactic discovery during autotuning.
             use_mtp=_sm120_mtp_mma_supported() and not _flashinfer_autotune_active(),
+            enable_pdl=sm120_cutlass_moe_enable_pdl(x.shape[0]),
         )
         if result is not None:
             return _maybe_apply_routed_scaling_factor(result, quant_info, runner_config)
@@ -390,6 +416,7 @@ def _run_flashinfer_cutlass(
         activation_type=_activation_type(runner_config),
         enable_alltoall=enable_alltoall,
         use_fused_finalize=envs.SGLANG_FLASHINFER_MOE_FUSED_FINALIZE.get(),
+        **_cutlass_fused_moe_pdl_kwargs(flashinfer_cutlass_fused_moe, x.shape[0]),
     )[0]
 
     if quant_info.quant_type in ("bf16", "fp8"):
@@ -611,6 +638,7 @@ def _fused_experts_flashinfer_mxfp4_cutlass(
         tune_max_num_tokens=_cutlass_moe_tune_max_num_tokens(x.shape[0]),
         output=out,
         use_fused_finalize=envs.SGLANG_FLASHINFER_MOE_FUSED_FINALIZE.get(),
+        **_cutlass_fused_moe_pdl_kwargs(flashinfer_cutlass_fused_moe, x.shape[0]),
         **humming_kwargs,
     )
 

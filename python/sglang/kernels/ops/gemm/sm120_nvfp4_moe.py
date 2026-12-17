@@ -10,8 +10,8 @@ from sglang.kernels.jit.utils import (
 
 
 @cache_once
-def _mtp_module(pair_layout: bool = False):
-    args = make_cpp_args(2688, 1024, 1024, 2688, 22, False, pair_layout)
+def _mtp_module(pair_layout: bool = False, enable_pdl: bool = False):
+    args = make_cpp_args(2688, 1024, 1024, 2688, 22, enable_pdl, pair_layout)
     return load_jit(
         "sm120_nvfp4_moe_mtp_mma",
         *args,
@@ -22,10 +22,24 @@ def _mtp_module(pair_layout: bool = False):
 
 
 def nvfp4_moe_mtp_mma(
-    x, w1, s1, w2, s2, a1, a2, g1, g2, ids, routing, out=None, *, pair_layout=False
+    x,
+    w1,
+    s1,
+    w2,
+    s2,
+    a1,
+    a2,
+    g1,
+    g2,
+    ids,
+    routing,
+    out=None,
+    *,
+    pair_layout=False,
+    enable_pdl=False,
 ):
     m = x.shape[0]
-    module = _mtp_module(pair_layout)
+    module = _mtp_module(pair_layout, enable_pdl)
     if out is None:
         out = torch.empty((m, 1024), dtype=torch.bfloat16, device=x.device)
     z = torch.empty(m * 22 * 2688 // 8, dtype=torch.int32, device=x.device)
@@ -63,6 +77,7 @@ def try_nvfp4_moe(
     out=None,
     pair_w2_weight=None,
     use_mtp=True,
+    enable_pdl=False,
 ):
     """Select native small-M kernels; unsupported shapes retain CUTLASS."""
     if (
@@ -89,6 +104,7 @@ def try_nvfp4_moe(
             routing,
             out=out,
             pair_layout=pair_w2_weight is not None,
+            enable_pdl=enable_pdl,
         )
     if pair_w2_weight is not None:
         raise RuntimeError("A paired NVFP4 weight reached an unsupported MoE path")

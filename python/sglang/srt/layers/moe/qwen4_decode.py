@@ -32,6 +32,11 @@ def _get_decode_lease() -> WorkspaceLease | None:
     )
 
 
+def is_qwen4_decode_arch_supported(capability: tuple[int, int]) -> bool:
+    """Return True on Blackwell datacenter (SM100) and workstation/consumer (SM120)."""
+    return capability[0] in (10, 12)
+
+
 def prepare_qwen4_decode_comm(
     mlp: Qwen2MoeSparseMoeBlock,
 ) -> WorkspaceLease | None:
@@ -50,7 +55,7 @@ def prepare_qwen4_decode_comm(
         or mlp.shared_expert_gate is None
         or mlp.enable_shared_expert_fusion
         or not torch.cuda.is_available()
-        or torch.cuda.get_device_capability()[0] != 10
+        or not is_qwen4_decode_arch_supported(torch.cuda.get_device_capability())
     ):
         return None
     return _get_decode_lease()

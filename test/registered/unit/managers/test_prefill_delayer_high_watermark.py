@@ -74,6 +74,50 @@ class TestPrefillDelayerHighWatermark(CustomTestCase):
         self.assertEqual(tracker.max_prefill_bs, 0)
 
 
+class TestPrefillDelayerLocalSlots(CustomTestCase):
+    def test_worker_limit_is_already_local(self):
+        for ranks, attn_dp in ((4, False), (2, False), (1, False), (4, True)):
+            with self.subTest(ranks=ranks, attn_dp=attn_dp):
+                delayer = PrefillDelayer.__new__(PrefillDelayer)
+                delayer.__dict__.update(
+                    _max_delay_passes=10,
+                    _token_usage_low_watermark=None,
+                    _queue_trigger_enabled=False,
+                    attn_dp_enabled=attn_dp,
+                    num_dp_ranks=ranks,
+                    skip_first_delayer=False,
+                )
+                executor = PrefillDelayerSinglePassExecutor(delayer, token_usage=0.9)
+                # Each worker can run 205 requests. An attempted batch of
+                # eight fits exactly at 197, but must wait at 198.
+                for running, waiting, allow, attempted in (
+                    (197, 12, True, 8),
+                    (198, 12, False, 7),
+                    (197, 3, True, 3),
+                ):
+                    delayer._gather_info = MagicMock(
+                        return_value=torch.tensor(
+                            [[1, 0, running, 8, waiting, 0]] * (ranks if attn_dp else 1)
+                        )
+                    )
+                    local = {
+                        "running_batch": running,
+                        "max_running_requests": 205,
+                        "waiting_queue_len": waiting,
+                    }
+                    result = delayer._negotiate_should_allow_prefill_pure(
+                        prev_state=None,
+                        local_prefillable=True,
+                        token_usage=0.9,
+                        max_prefill_bs=8,
+                        **local,
+                    )
+                    self.assertEqual(result.output_allow, allow)
+                    self.assertEqual(
+                        executor._estimate_attempted_prefill_bs(**local), attempted
+                    )
+
+
 class TestPrefillDelayerClockSkew(CustomTestCase):
     def test_queue_timeout_follows_gathered_flag(self):
         delayer = PrefillDelayer.__new__(PrefillDelayer)

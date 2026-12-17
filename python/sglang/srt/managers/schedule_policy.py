@@ -8,6 +8,7 @@ from sglang.srt.layers.cp.base import get_cp_strategy, is_cp_sharded_padded
 from sglang.srt.layers.cp.utils import (
     get_cp_sharded_padded_allocation_tokens,
 )
+from sglang.srt.managers.dp_prefill_pack import PrefillPack
 from sglang.srt.managers.prefill_delayer import PrefillDelayerSinglePassExecutor
 from sglang.srt.runtime_context import (
     get_context,
@@ -894,6 +895,7 @@ class PrefillAdder:
         prefill_tile_block_m: int = 64,
         request_retirer: Optional[RequestRetirer] = None,
         kv_awaiting_transfer: bool = False,
+        prefill_pack: Optional[PrefillPack] = None,
     ):
         self.page_size = page_size
         # DCP donates a checkpoint only on the kernel chunk grid. A cut off
@@ -993,6 +995,7 @@ class PrefillAdder:
         )
         self.prefill_max_requests = prefill_max_requests
         self.prefill_delayer_single_pass = prefill_delayer_single_pass
+        self.prefill_pack = prefill_pack
         self.max_prefill_bs = max_prefill_bs
         # Snapshot of scheduler waiting_queue length at the start of this
         # prefill pass. Used by PrefillDelayer's queue-based trigger.
@@ -1813,7 +1816,12 @@ class PrefillAdder:
                 extend_len=cand_extend_input_len,
             ):
                 return AddReqResult.OTHER
+            previous_end = req.extend_end
             req.extend_end = len(req.full_untruncated_fill_ids)
+            if self.prefill_pack is not None:
+                self.prefill_pack.record(
+                    req, previous_end, must_run=bool(req.retracted_stain or req.is_chunked > 0)
+                )
             self.can_run_list.append(req)
             self._update_prefill_budget(
                 0,
@@ -1841,7 +1849,10 @@ class PrefillAdder:
                 return AddReqResult.OTHER
 
             assert req.prefix_len == 0
+            previous_end = req.extend_end
             req.extend_end = req.prefix_len + trunc_len
+            if self.prefill_pack is not None:
+                self.prefill_pack.record(req, previous_end, must_run=True)
             self.can_run_list.append(req)
             self.new_chunked_req = req
             self._update_prefill_budget(
@@ -2221,8 +2232,22 @@ class PrefillAdder:
         self, req: Req, admission: _PrefillAdmission, state_slots: int
     ) -> None:
         assert req.prefix_len == admission.prefix_len
+        previous_end = req.extend_end
         req.extend_end = admission.prefix_len + admission.extend_len
-        req.lock = self.tree_cache.lock(req.last_node)
+        lock = self.tree_cache.lock(req.last_node)
+        if self.prefill_pack is not None:
+            self.prefill_pack.record(
+                req,
+                previous_end,
+                must_run=(
+                    admission.is_chunked
+                    or req.retracted_stain
+                    or req.is_chunked > 0
+                ),
+            )
+            self.prefill_pack.pin(req, lock)
+        else:
+            req.lock = lock
         self.can_run_list.append(req)
         if admission.is_chunked:
             self.new_chunked_req = req
@@ -2257,7 +2282,8 @@ class PrefillAdder:
             ),
             admitted_chunk_limit=admission.chunk_limit,
         )
-        self._account_prefill_cache_admission(req, admission.prefix_len)
+        if self.prefill_pack is None:
+            self._account_prefill_cache_admission(req, admission.prefix_len)
 
     def preempt_to_schedule(self, req: Req) -> bool:
         """

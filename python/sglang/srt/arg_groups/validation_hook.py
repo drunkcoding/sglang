@@ -499,6 +499,24 @@ def check_server_args(server_args: Any):
             "--export-metrics-to-file-dir is required when --export-metrics-to-file is enabled"
         )
 
+    # Check cross-DP prefill packing arguments.
+    if (
+        cfg.min_prefill_compute_tokens is not None
+        and cfg.min_prefill_compute_tokens < 0
+    ):
+        raise ValueError(
+            f"--min-prefill-compute-tokens must be >= 0, got {cfg.min_prefill_compute_tokens}."
+        )
+    if not (0.0 <= cfg.dp_prefill_pack_min_ratio <= 1.0):
+        raise ValueError(
+            f"--dp-prefill-pack-min-ratio must be in [0.0, 1.0], got {cfg.dp_prefill_pack_min_ratio}."
+        )
+    if cfg.dp_prefill_pack_max_deferred_passes < 1:
+        raise ValueError(
+            "--dp-prefill-pack-max-deferred-passes must be >= 1, "
+            f"got {cfg.dp_prefill_pack_max_deferred_passes}."
+        )
+
     # Check two batch overlap backend requirement.
     check_two_batch_overlap(server_args)
 

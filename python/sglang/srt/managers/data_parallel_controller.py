@@ -24,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
 from multiprocessing.connection import Connection, wait
+from typing import Any, Optional
 
 import psutil
 import setproctitle
@@ -102,6 +103,19 @@ class WorkerPortHandshake:
     attn_cp_size: int
 
 
+_LPT_MICROBATCH_LIMIT = 64
+
+
+def _estimated_req_tokens(req: Any) -> int:
+    input_ids = getattr(req, "input_ids", None)
+    if input_ids is not None:
+        return len(input_ids)
+    input_embeds = getattr(req, "input_embeds", None)
+    if input_embeds is not None:
+        return len(input_embeds)
+    return 0
+
+
 class LoadBalanceMethod(Enum):
     """Load balance method."""
 
@@ -109,6 +123,7 @@ class LoadBalanceMethod(Enum):
     FOLLOW_BOOTSTRAP_ROOM = auto()
     TOTAL_REQUESTS = auto()
     TOTAL_TOKENS = auto()
+    PREFILL_TOKENS = auto()
 
     @classmethod
     def from_str(cls, method: str):
@@ -120,10 +135,14 @@ class LoadBalanceMethod(Enum):
 
 
 class DPBudget:
-    def __init__(self, num_dp_ranks: int):
+    def __init__(self, num_dp_ranks: int, chunk_cap: Optional[int] = None):
         self.num_dp_ranks = num_dp_ranks
+        self.chunk_cap = chunk_cap if (chunk_cap is not None and chunk_cap > 0) else None
         self.total_requests = [0] * num_dp_ranks
         self.total_tokens = [0] * num_dp_ranks
+        self.waiting_prefill_tokens = [0] * num_dp_ranks
+        self.free_kv_tokens = [0] * num_dp_ranks
+        self.max_kv_tokens = [0] * num_dp_ranks
         self.last_timestamp = [0.0] * num_dp_ranks
 
     def update_budget(self, loads):
@@ -136,16 +155,60 @@ class DPBudget:
                 load.num_running_reqs + load.num_waiting_reqs
             )
             self.total_tokens[load.dp_rank] = load.num_total_tokens
+            self.waiting_prefill_tokens[load.dp_rank] = (
+                load.num_waiting_uncached_tokens
+            )
+            self.max_kv_tokens[load.dp_rank] = load.max_total_num_tokens
+            self.free_kv_tokens[load.dp_rank] = max(
+                0, load.max_total_num_tokens - load.num_used_tokens
+            )
 
-    def dispatch(self, method: LoadBalanceMethod, estimated_tokens: int = 0):
+    def dispatch(
+        self,
+        method: LoadBalanceMethod,
+        estimated_tokens: int = 0,
+        active_ranks: Optional[list[int]] = None,
+    ):
+        candidates = (
+            list(active_ranks)
+            if active_ranks is not None and len(active_ranks) > 0
+            else list(range(self.num_dp_ranks))
+        )
         if method == LoadBalanceMethod.TOTAL_REQUESTS:
-            target_rank = self.total_requests.index(min(self.total_requests))
+            target_rank = min(candidates, key=lambda i: self.total_requests[i])
         elif method == LoadBalanceMethod.TOTAL_TOKENS:
             # Use total_requests as a tie-breaker when total_tokens are equal
             target_rank = min(
-                range(self.num_dp_ranks),
+                candidates,
                 key=lambda i: (self.total_tokens[i], self.total_requests[i]),
             )
+        elif method == LoadBalanceMethod.PREFILL_TOKENS:
+            eligible = [
+                i
+                for i in candidates
+                if self.max_kv_tokens[i] == 0
+                or self.free_kv_tokens[i] >= estimated_tokens
+            ]
+            if not eligible:
+                eligible = candidates
+            target_rank = min(
+                eligible,
+                key=lambda i: (
+                    self.waiting_prefill_tokens[i],
+                    self.total_tokens[i],
+                    self.total_requests[i],
+                ),
+            )
+            wave_tokens = (
+                min(estimated_tokens, self.chunk_cap)
+                if (self.chunk_cap is not None and estimated_tokens > 0)
+                else estimated_tokens
+            )
+            self.waiting_prefill_tokens[target_rank] += wave_tokens
+            if self.max_kv_tokens[target_rank] > 0:
+                self.free_kv_tokens[target_rank] = max(
+                    0, self.free_kv_tokens[target_rank] - estimated_tokens
+                )
         else:
             return None
 
@@ -191,11 +254,13 @@ class DataParallelController:
             LoadBalanceMethod.FOLLOW_BOOTSTRAP_ROOM: self.follow_bootstrap_room_scheduler,
             LoadBalanceMethod.TOTAL_REQUESTS: self.total_requests_scheduler,
             LoadBalanceMethod.TOTAL_TOKENS: self.total_tokens_scheduler,
+            LoadBalanceMethod.PREFILL_TOKENS: self.prefill_tokens_scheduler,
         }
         self.dispatching = dispatch_lookup[self.load_balance_method]
         self.refresh_load_budget_on_dispatch = self.load_balance_method in (
             LoadBalanceMethod.TOTAL_REQUESTS,
             LoadBalanceMethod.TOTAL_TOKENS,
+            LoadBalanceMethod.PREFILL_TOKENS,
         )
 
         parallel = get_parallel()
@@ -221,7 +286,10 @@ class DataParallelController:
             self.max_dp_size - self.launch_dp_size
         )
 
-        self.dp_budget = DPBudget(get_parallel().num_dp_ranks)
+        self.dp_budget = DPBudget(
+            get_parallel().num_dp_ranks,
+            chunk_cap=getattr(server_args, "chunked_prefill_size", None),
+        )
         self.load_snapshot_reader = create_load_snapshot_reader(
             port_args,
             caller="DataParallelController",
@@ -377,7 +445,12 @@ class DataParallelController:
         )
         if has_user_request and self.refresh_load_budget_on_dispatch:
             self.refresh_load_budget()
-        for req in batch_req:
+        reqs = list(batch_req)
+        if self.load_balance_method == LoadBalanceMethod.PREFILL_TOKENS and len(reqs) > 1:
+            # Longest-Processing-Time-first (LPT) packing minimizes makespan skew
+            # across DP ranks before the next synchronized prefill wave.
+            reqs.sort(key=_estimated_req_tokens, reverse=True)
+        for req in reqs:
             self.dispatching_with_trace(req, refresh_load_budget=False)
 
     def dispatch_batch_embedding(self, batch_req: BatchTokenizedEmbeddingReqInput):
@@ -906,23 +979,65 @@ class DataParallelController:
         if self.maybe_external_dp_rank_routing(req):
             return
         # input_embeds requests carry input_ids=None.
-        estimated_tokens = (
-            len(req.input_ids) if req.input_ids is not None else len(req.input_embeds)
-        )
+        estimated_tokens = _estimated_req_tokens(req)
         target_worker = self.dp_budget.dispatch(
-            LoadBalanceMethod.TOTAL_TOKENS, estimated_tokens=estimated_tokens
+            LoadBalanceMethod.TOTAL_TOKENS,
+            estimated_tokens=estimated_tokens,
+            active_ranks=self._active_workers,
         )
         sock_send(self.workers[target_worker], req)
 
+    def prefill_tokens_scheduler(self, req: Req):
+        if self.maybe_external_dp_rank_routing(req):
+            return
+        estimated_tokens = _estimated_req_tokens(req)
+        target_worker = self.dp_budget.dispatch(
+            LoadBalanceMethod.PREFILL_TOKENS,
+            estimated_tokens=estimated_tokens,
+            active_ranks=self._active_workers,
+        )
+        sock_send(self.workers[target_worker], req)
+
+    def _flush_lpt_microbatch(self, pending: list[TokenizedGenerateReqInput]) -> None:
+        if not pending:
+            return
+        if self.refresh_load_budget_on_dispatch:
+            self.refresh_load_budget()
+        if len(pending) > 1:
+            pending.sort(key=_estimated_req_tokens, reverse=True)
+        for req in pending:
+            self.dispatching_with_trace(req, refresh_load_budget=False)
+        pending.clear()
+
     def event_loop(self):
+        use_lpt = self.load_balance_method == LoadBalanceMethod.PREFILL_TOKENS
+        pending_generate: list[TokenizedGenerateReqInput] = []
         while True:
+            drained = 0
             while True:
                 self.soft_watchdog.feed()
                 try:
                     recv_req = sock_recv(self.recv_from_tokenizer, flags=zmq.NOBLOCK)
                 except zmq.ZMQError:
                     break
-                self._request_dispatcher(recv_req)
+                if (
+                    use_lpt
+                    and isinstance(recv_req, TokenizedGenerateReqInput)
+                    and recv_req.routed_dp_rank is None
+                    and not is_health_check_generate_req(recv_req)
+                ):
+                    pending_generate.append(recv_req)
+                    drained += 1
+                    if drained >= _LPT_MICROBATCH_LIMIT:
+                        self._flush_lpt_microbatch(pending_generate)
+                        drained = 0
+                else:
+                    if pending_generate:
+                        self._flush_lpt_microbatch(pending_generate)
+                        drained = 0
+                    self._request_dispatcher(recv_req)
+            if pending_generate:
+                self._flush_lpt_microbatch(pending_generate)
 
 
 def run_scheduler_process_with_init_pipe(run_scheduler_process_func: Callable, pipe):

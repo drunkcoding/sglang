@@ -58,6 +58,9 @@ struct ClcTileScheduler {
           "mbarrier.init.shared::cta.b64 [%0], 1;" ::"r"(mbar_addr)
           : "memory");
     }
+    // Make the initialized mbarrier visible to the async proxy before any
+    // thread issues a CLC request or waits on it.
+    asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
     __syncthreads();
 #else
     (void)smem;
@@ -72,6 +75,11 @@ struct ClcTileScheduler {
   /// CTA. Must be called uniformly by all threads in the CTA.
   __device__ __forceinline__ void prefetch_next(SharedStorage& smem) {
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)
+    // Order the CTA's prior generic-proxy reads of clc_response before the
+    // async proxy overwrites it, then synchronize so no thread is still
+    // reading the previous response when the next request is issued.
+    asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+    __syncthreads();
     if (threadIdx.x == 0) {
       uint32_t resp_addr =
           static_cast<uint32_t>(__cvta_generic_to_shared(&smem.clc_response));
@@ -112,6 +120,9 @@ struct ClcTileScheduler {
     __syncthreads();
     phase ^= 1u;
 
+    // The mbarrier wait is performed by thread 0; order the async-proxy
+    // response write before every thread's generic-proxy read.
+    asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
     uint4 resp = smem.clc_response;
     uint32_t is_canceled = 0u;
     uint32_t next_ctaid_x = 0u;

@@ -42,6 +42,10 @@
 #include <cstdint>
 #include <cuda_fp8.h>
 
+#if defined(SGLANG_SM120_MOE_ENABLE_CLC)
+#include "sm120_clc_scheduler.cuh"
+#endif
+
 namespace sglang {
 namespace nvfp4_mtp_mma {
 using namespace device;
@@ -203,16 +207,31 @@ __global__ __launch_bounds__(128) void fc2(
     const float* __restrict__ routing,
     bf16_t* __restrict__ partial) {
   __shared__ __align__(16) uint8_t ws[4][2][2304];
+#if defined(SGLANG_SM120_MOE_ENABLE_CLC)
+  __shared__ sm120_clc::ClcTileScheduler::SharedStorage clc_smem;
+#endif
   uint32_t warp = threadIdx.x / 32, lane = threadIdx.x % 32;
-  uint32_t token = blockIdx.z, slot = blockIdx.y, route = token * TopK + slot;
   PDLTriggerSecondary<PDL>();
   PDLWaitPrimary<PDL>();
-  uint32_t expert = ids[route], tile = (blockIdx.x * 4 + warp) * 16;
+#if defined(SGLANG_SM120_MOE_ENABLE_CLC)
+  // Flattened launch: gridDim.x is n_tiles * TopK * M. The CLC scheduler
+  // decodes route_idx and n_tile from the stolen linear CTA id.
+  sm120_clc::ClcTileScheduler sched(N / 64, gridDim.x);
+  sched.init(clc_smem);
+  sm120_clc::MoeWorkTile work = sched.initial_tile();
+  while (work.valid) {
+    sched.prefetch_next(clc_smem);
+    uint32_t route = work.route_idx, n_tile = work.n_tile;
+#else
+  uint32_t token = blockIdx.z, slot = blockIdx.y, route = token * TopK + slot;
+  uint32_t n_tile = blockIdx.x;
+#endif
+  uint32_t expert = ids[route], tile = (n_tile * 4 + warp) * 16;
   uint32_t row = tile + lane / 4, col = (lane % 4) * 4;
   const uint8_t* weights = w + static_cast<size_t>(expert) * N * K / 2;
   const uint8_t* scales = sf + static_cast<size_t>(expert) * N * (K / 16);
-  z += route * (K / 8);
-  zs += route * (K / 16);
+  const uint32_t* zr = z + route * (K / 8);
+  const uint8_t* zsr = zs + route * (K / 16);
   float d0 = 0, d1 = 0, d2 = 0, d3 = 0;
 #pragma unroll
   for (uint32_t stage = 0; stage < 2; ++stage)
@@ -229,8 +248,8 @@ __global__ __launch_bounds__(128) void fc2(
       load_a(a0, a1, a2, a3, ws[warp][(base / 256) % 2] + inner / 2, lane);
       uint32_t sa =
           *reinterpret_cast<const uint32_t*>(scales + sf_index<K / 16>(tile + lane / 4 + (lane % 2) * 8, k / 16));
-      uint32_t sb = *reinterpret_cast<const uint32_t*>(zs + k / 16);
-      mma(d0, d1, d2, d3, a0, a1, a2, a3, z[k / 8 + lane % 4], z[k / 8 + lane % 4 + 4], sa, sb);
+      uint32_t sb = *reinterpret_cast<const uint32_t*>(zsr + k / 16);
+      mma(d0, d1, d2, d3, a0, a1, a2, a3, zr[k / 8 + lane % 4], zr[k / 8 + lane % 4 + 4], sa, sb);
     }
     __syncwarp();
     prefetch<K>(ws[warp][(base / 256) % 2], weights, tile, base / 256 + 2, lane);
@@ -240,6 +259,10 @@ __global__ __launch_bounds__(128) void fc2(
     partial[route * N + row] = cast<bf16_t>((d0 * alpha[expert]) * routing[route]);
     partial[route * N + row + 8] = cast<bf16_t>((d2 * alpha[expert]) * routing[route]);
   }
+#if defined(SGLANG_SM120_MOE_ENABLE_CLC)
+    work = sched.wait_next(clc_smem);
+  }
+#endif
 }
 template <uint32_t N, uint32_t TopK, bool PDL>
 __global__ void reduce(const bf16_t* __restrict__ partial, bf16_t* __restrict__ out, uint32_t rows) {
@@ -390,7 +413,15 @@ struct Sm120Nvfp4MoeMtpMma {
             static_cast<const int32_t*>(ids.data_ptr()),
             static_cast<uint32_t*>(z.data_ptr()),
             static_cast<uint8_t*>(zs.data_ptr()));
-    LaunchKernel({N2 / 64, TopK, M}, 128, dev.unwrap())
+#if defined(SGLANG_SM120_MOE_ENABLE_CLC)
+    // Only the non-paired FC2 uses the flattened CLC scheduler grid; the
+    // paired kernel keeps its static 3D grid.
+    const dim3 fc2_grid = PairLayout ? dim3{N2 / 64, TopK, M}
+                                     : dim3{(N2 / 64) * TopK * M};
+#else
+    const dim3 fc2_grid = dim3{N2 / 64, TopK, M};
+#endif
+    LaunchKernel(fc2_grid, 128, dev.unwrap())
         .enable_pdl(PDL)(
             PairLayout ? nvfp4_pair_mma::fc2<N2, K2, TopK, PDL> : nvfp4_mtp_mma::fc2<N2, K2, TopK, PDL>,
             static_cast<const uint32_t*>(z.data_ptr()),

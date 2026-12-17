@@ -1403,15 +1403,11 @@ class HiSparseCoordinator:
         self.token_to_kv_pool_allocator.free_hisparse(allocated_locs)
 
         # Free host memory that was allocated during admit_request_into_staging
-        host_indices = self.mem_pool_host.allocated_host_indices(
+        self.mem_pool_host.release_paged_token_slots(
             self.req_to_host_pool,
+            self.req_to_host_pool_allocated_len,
             req.kv.req_pool_idx,
-            self.req_to_host_pool_allocated_len[req.kv.req_pool_idx],
         )
-        if host_indices.numel() > 0:
-            self.mem_pool_host.free(host_indices)
-        self.req_to_host_pool[req.kv.req_pool_idx, :] = -1
-        self.req_to_host_pool_allocated_len[req.kv.req_pool_idx] = 0
         self._skip_first_backup[req.kv.req_pool_idx] = False
         self.spec_swap.free_unrotated_scratch(req.kv.req_pool_idx)
         req.hisparse_staging = False
@@ -1467,21 +1463,17 @@ class HiSparseCoordinator:
             # owned by release_kv_cache; only release our separate workspace.
             self.spec_swap.free_unrotated_scratch(req_pool_idx)
 
-        host_indices = self.mem_pool_host.allocated_host_indices(
+        self.mem_pool_host.release_paged_token_slots(
             self.req_to_host_pool,
-            req.kv.req_pool_idx,
-            self.req_to_host_pool_allocated_len[req.kv.req_pool_idx],
+            self.req_to_host_pool_allocated_len,
+            req_pool_idx,
         )
-        if host_indices.numel() > 0:
-            self.mem_pool_host.free(host_indices)
 
         # clear req info
         self.req_device_buffer_tokens[:, req.kv.req_pool_idx, :] = -1
         self.req_device_buffer_token_locs[:, req.kv.req_pool_idx, :] = -1
         self.req_to_device_buffer[req.kv.req_pool_idx, :] = 0
         self.req_device_buffer_size[req.kv.req_pool_idx] = 0
-        self.req_to_host_pool[req.kv.req_pool_idx, :] = -1
-        self.req_to_host_pool_allocated_len[req.kv.req_pool_idx] = 0
         self.lru_slots[:, req.kv.req_pool_idx, :].copy_(self._lru_init)
         self.spec_swap.clear_scratch(req_pool_idx)
         self._skip_first_backup[req.kv.req_pool_idx] = False

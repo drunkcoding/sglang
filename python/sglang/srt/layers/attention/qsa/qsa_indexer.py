@@ -37,6 +37,25 @@ from sglang.srt.layers.utils.multi_platform import MultiPlatformOp
 from sglang.srt.utils import is_npu
 
 _is_npu = is_npu()
+_CUDA_GRAPH_STATE_CHECKERS = None
+
+
+def _get_cuda_graph_state_checkers():
+    global _CUDA_GRAPH_STATE_CHECKERS
+    if _CUDA_GRAPH_STATE_CHECKERS is None:
+        from sglang.srt.model_executor.runner_backend_utils.breakable_cuda_graph import (
+            is_in_breakable_cuda_graph,
+        )
+        from sglang.srt.model_executor.runner_backend_utils.tc_piecewise_cuda_graph.context_manager import (
+            is_in_tc_piecewise_cuda_graph,
+        )
+
+        _CUDA_GRAPH_STATE_CHECKERS = (
+            is_in_breakable_cuda_graph,
+            is_in_tc_piecewise_cuda_graph,
+        )
+    return _CUDA_GRAPH_STATE_CHECKERS
+
 
 # Cap on the fp32 [query_rows, compressed_keys] prefill logits workspace;
 # top-k is per row, so tiling rows does not change the selection.
@@ -665,6 +684,39 @@ class QSAIndexer(MultiPlatformOp):
             ),
         )
 
+    def _publish_compressed_k(
+        self,
+        forward_batch,
+        forward_mode,
+        cp_global_rope_positions: torch.Tensor | None,
+    ) -> None:
+        """Offer compressed index rows to the KV host mirror right after compression.
+
+        Only the eager, non-CP, non-idle, non-speculative/non-draft path is
+        eligible; graph capture/replay and CP skip the hook entirely.
+        """
+        mirror = getattr(forward_batch, "kv_host_mirror", None)
+        if mirror is None or cp_global_rope_positions is not None:
+            return
+        has_early = getattr(mirror, "has_early_layer", None)
+        if has_early is not None and not has_early(self.layer_id):
+            return
+        if (
+            forward_mode.is_idle()
+            or getattr(forward_mode, "is_target_verify", lambda: False)()
+            or getattr(forward_mode, "is_draft_extend_v2", lambda: False)()
+            or getattr(forward_batch, "spec_info", None) is not None
+        ):
+            return
+        if torch.cuda.is_available():
+            capture = getattr(torch.cuda, "is_current_stream_capturing", None)
+            if capture is not None and capture():
+                return
+        is_breakable, is_piecewise = _get_cuda_graph_state_checkers()
+        if is_breakable() or is_piecewise():
+            return
+        mirror.publish_compressed_k(self.layer_id)
+
     def _forward_impl(
         self,
         hidden_states: torch.Tensor,
@@ -757,6 +809,15 @@ class QSAIndexer(MultiPlatformOp):
             indexer_metadata,
             state_slots=state_slots,
             state_stored=state_stored,
+        )
+        # Qwen4 eager non-CP path: publish the compressed index rows right
+        # after compression, before sparse selection / MQA inputs.  The copy
+        # stays on the side copy stream, which waits for the producer's start
+        # event; it does not run on the producer stream and adds no producer
+        # sync.  The remaining k/v components stay after main attention in
+        # publish().
+        self._publish_compressed_k(
+            forward_batch, forward_mode, cp_global_rope_positions
         )
         if forward_mode.is_decode() or is_target_verify or is_draft_extend:
             compressed_cache, page_table, compressed_lengths, max_model_len = (

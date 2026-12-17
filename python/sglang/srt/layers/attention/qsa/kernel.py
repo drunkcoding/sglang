@@ -9,7 +9,7 @@ import triton
 import triton.language as tl
 
 from sglang.srt.batch_invariant_ops import is_batch_invariant_mode_enabled
-from sglang.srt.utils import is_hip, is_npu
+from sglang.srt.utils import is_hip, is_npu, is_sm120
 
 _is_npu = is_npu()
 
@@ -36,6 +36,13 @@ def qsa_fast_topk(
     Return int32 indices of shape [rows, topk], relative to each row's start.
     Valid indices precede any -1 padding.
     """
+
+    if logits.is_cuda and is_batch_invariant_mode_enabled() and is_sm120():
+        # FlashInfer's graph-safe FilteredTopK requires 128 KiB of shared
+        # memory, unavailable on SM120. Match its ascending index contract.
+        from sglang.kernels.ops.attention.fast_topk import stable_qsa
+
+        return stable_qsa(logits, row_starts, row_ends, topk, index_order=True)
 
     lengths = (row_ends - row_starts).to(device=logits.device, dtype=torch.int32)
     starts = row_starts.to(device=logits.device, dtype=torch.int32)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 from typing import Optional
@@ -47,20 +48,30 @@ if _is_cuda or _is_hip:
         transfer_kv_all_layer_mla,
         transfer_kv_all_layer_mla_lf_pf,
         transfer_kv_direct,
+        transfer_kv_per_layer,
         transfer_kv_per_layer_direct_pf_lf,
         transfer_kv_per_layer_mla,
         transfer_kv_per_layer_mla_pf_lf,
     )
+
+    _fused_kv_backup_available = True
 elif _is_xpu:
     from sglang.srt.mem_cache.pool_host._kvcacheio import (
+        missing_ops as _kvcacheio_missing_ops,
         transfer_kv_all_layer_direct_lf_pf,
         transfer_kv_all_layer_mla,
         transfer_kv_all_layer_mla_lf_pf,
         transfer_kv_direct,
+        transfer_kv_per_layer,
         transfer_kv_per_layer_direct_pf_lf,
         transfer_kv_per_layer_mla,
         transfer_kv_per_layer_mla_pf_lf,
     )
+
+    _fused_kv_backup_available = "transfer_kv_per_layer" not in _kvcacheio_missing_ops
+else:
+    transfer_kv_per_layer = None
+    _fused_kv_backup_available = False
 
 if _is_npu:
     from sgl_kernel_npu.operators.mem_cache import (
@@ -533,9 +544,21 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
         ):
             self.backup_tokens_from_device_all_layer(host_indices, device_indices)
             return
-        # Whole C4 pages can use the normal HiCache page-row copy below.
-        host_rows = self._to_page_indices(host_indices)
-        device_rows = self._to_page_indices(device_indices)
+        # For a unit page, packed int64 token indices already ARE page
+        # indices. Avoid launching two division kernels for an identity map.
+        if (
+            self.slot_page_size == 1
+            and io_backend == "kernel"
+            and self.layout == "layer_first"
+            and host_indices.dtype == device_indices.dtype == torch.int64
+            and host_indices.ndim == device_indices.ndim == 1
+            and host_indices.is_contiguous()
+            and device_indices.is_contiguous()
+        ):
+            host_rows, device_rows = host_indices, device_indices
+        else:
+            host_rows = self._to_page_indices(host_indices)
+            device_rows = self._to_page_indices(device_indices)
         if io_backend == "kernel" and self.layout == "layer_first":
             transfer_kv_all_layer_mla(
                 src_layers=self.device_ptrs,
@@ -736,6 +759,185 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
                 f"Unsupported V4 paged host layout/backend: {self.layout}/{io_backend}"
             )
 
+    def _validate_backup_rows_per_layer(
+        self, host_rows, device_rows, layer_id, source: torch.Tensor | None = None
+    ):
+        """Validate one layer's physical page-row backup.
+
+        Returns ``(device_layer, host_layer)`` row storage after applying every
+        guard shared with :meth:`backup_rows_per_layer` and the fused K/V path.
+        """
+        # base.destroy() unregisters the pinned host pages but leaves data_refs
+        # in place, so a cached host-layer validation would still pass.  Refuse
+        # before the cached host check (and before any native launch).
+        if getattr(self, "_destroyed", False):
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer requires a live host "
+                "pool, got a destroyed pool"
+            )
+        if self.layout != "layer_first":
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer requires layer_first "
+                f"layout, got {self.layout!r}"
+            )
+        if (
+            isinstance(layer_id, bool)
+            or not isinstance(layer_id, int)
+            or not 0 <= layer_id < self.layer_num
+        ):
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer layer_id {layer_id!r} "
+                f"out of bounds for {self.layer_num} layers"
+            )
+        # The native per-layer copy moves 8-byte words. Narrower or misaligned
+        # row widths have no fallback here, so refuse instead of no-oping.
+        if self.item_bytes <= 0 or self.item_bytes % 8 != 0:
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer requires item_bytes "
+                f"divisible by 8, got {self.item_bytes}"
+            )
+        host_layer = self.data_refs[layer_id]
+        bound_device_layer = self.device_buffers[layer_id]
+        # The native kernel addresses rows by data_ptr(), which already includes
+        # any nonzero storage_offset of a contiguous per-layer slice.  Only the
+        # 8-byte word alignment and the row layout need checking here.  Cache
+        # the pinned-memory check per unchanged host_layer object/ptr/shape so
+        # decode steps do not repeat cudaPointerGetAttributes on every layer.
+        validated_hosts = getattr(self, "_validated_host_layers", None)
+        host_sig = (
+            (
+                id(host_layer),
+                host_layer.data_ptr(),
+                host_layer.shape,
+                host_layer.stride(),
+                host_layer.dtype,
+                self.dtype,
+                self.num_host_pages,
+                self.item_bytes,
+            )
+            if torch.is_tensor(host_layer) and host_layer.dim() == 2
+            else None
+        )
+        if (
+            validated_hosts is None
+            or host_sig is None
+            or validated_hosts.get(layer_id) != host_sig
+        ):
+            if (
+                not torch.is_tensor(host_layer)
+                or host_layer.dtype != self.dtype
+                or host_layer.dim() != 2
+                or host_layer.shape[0] != self.num_host_pages
+                or host_layer.shape[1] != self.item_bytes
+                or not host_layer.is_contiguous()
+                or host_layer.device.type != "cpu"
+                or not host_layer.is_pinned()
+                or host_layer.data_ptr() % 8 != 0
+            ):
+                raise ValueError(
+                    f"{self.pool_name} backup_rows_per_layer host layer {layer_id} "
+                    "must be contiguous pinned CPU row storage of item_bytes rows "
+                    "with an 8-byte aligned data pointer"
+                )
+            if validated_hosts is None:
+                validated_hosts = {}
+                self._validated_host_layers = validated_hosts
+            validated_hosts[layer_id] = host_sig
+        if source is None:
+            device_layer = bound_device_layer
+            device_row_bytes = (
+                device_layer.shape[1] * device_layer.element_size()
+                if torch.is_tensor(device_layer) and device_layer.dim() == 2
+                else -1
+            )
+            if (
+                not torch.is_tensor(device_layer)
+                or not device_layer.is_cuda
+                or device_row_bytes != self.item_bytes
+                or not device_layer.is_contiguous()
+                or device_layer.data_ptr() % 8 != 0
+            ):
+                raise ValueError(
+                    f"{self.pool_name} backup_rows_per_layer device layer "
+                    f"{layer_id} must be contiguous CUDA row storage of "
+                    "item_bytes rows with an 8-byte aligned data pointer"
+                )
+        else:
+            device_layer = source
+            if (
+                not torch.is_tensor(device_layer)
+                or device_layer.dtype != self.dtype
+                or device_layer.dim() != 2
+                or device_layer.shape[0] <= 0
+                or device_layer.shape[1] != self.item_bytes
+                or not device_layer.is_cuda
+                or not device_layer.is_contiguous()
+                or device_layer.data_ptr() % 8 != 0
+            ):
+                raise ValueError(
+                    f"{self.pool_name} backup_rows_per_layer source override "
+                    f"for layer {layer_id} must be a contiguous 2-D uint8 "
+                    "CUDA row source of item_bytes rows with an 8-byte aligned "
+                    "data pointer"
+                )
+            if (
+                torch.is_tensor(bound_device_layer)
+                and device_layer.device != bound_device_layer.device
+            ):
+                raise ValueError(
+                    f"{self.pool_name} backup_rows_per_layer source override "
+                    f"for layer {layer_id} is not on the native device "
+                    f"{bound_device_layer.device}"
+                )
+        for name, rows in (("host_rows", host_rows), ("device_rows", device_rows)):
+            if (
+                not torch.is_tensor(rows)
+                or rows.dtype != torch.int64
+                or rows.dim() != 1
+                or not rows.is_cuda
+                or not rows.is_contiguous()
+                or rows.device != device_layer.device
+            ):
+                raise ValueError(
+                    f"{self.pool_name} backup_rows_per_layer {name} must be a "
+                    "contiguous 1-D int64 CUDA tensor of physical row indices "
+                    f"on device layer {layer_id}'s CUDA device"
+                )
+        if host_rows.numel() != device_rows.numel():
+            raise ValueError(
+                f"{self.pool_name} backup_rows_per_layer row count mismatch: "
+                f"host={host_rows.numel()}, device={device_rows.numel()}"
+            )
+        return device_layer, host_layer
+
+    def backup_rows_per_layer(
+        self, host_rows, device_rows, layer_id, source: torch.Tensor | None = None
+    ):
+        """Copy one layer's physical page rows from device to host.
+
+        ``host_rows`` and ``device_rows`` are physical page ROW indices (not
+        token IDs) into the ``layer_first`` layer buffers. This is the reverse
+        of :meth:`load_to_device_per_layer` and issues the native
+        ``transfer_kv_per_layer_mla`` copy without any host gather or sync.
+
+        ``source`` optionally overrides the bound ``device_buffers[layer_id]``
+        with an explicit contiguous 2-D byte row view of the same native
+        device, so factory pools can mirror a fresh same-shape source without
+        mutating ``device_buffers`` or ``device_ptrs``.
+        """
+        device_layer, host_layer = self._validate_backup_rows_per_layer(
+            host_rows, device_rows, layer_id, source=source
+        )
+        if host_rows.numel() == 0:
+            return
+        transfer_kv_per_layer_mla(
+            src=device_layer,
+            dst=host_layer,
+            src_indices=device_rows,
+            dst_indices=host_rows,
+            item_size=self.item_bytes,
+        )
+
     def get_data_page(self, index, flat=True):
         index = int(index) // self.slot_page_size
         if self.layout == "layer_first":
@@ -802,6 +1004,97 @@ class DeepSeekV4PagedHostPool(HiSparseHostPoolMixin, HostKVCache):
             self.kv_buffer.data_ptr() % page_size_bytes == 0
             and page_bytes % page_size_bytes == 0
         )
+
+
+def _noop_backup_kv_rows_per_layer():
+    return None
+
+
+def prepare_backup_kv_rows_per_layer(
+    pool_k,
+    layer_k,
+    source_k,
+    pool_v,
+    layer_v,
+    source_v,
+    host_rows,
+    device_rows,
+):
+    """Validate a K/V row backup pair and bind one fused native launch.
+
+    Returns a zero-argument callable issuing the validated fused launch, or
+    ``None`` when the fused op is unavailable, a pool is not a plain native
+    ``DeepSeekV4PagedHostPool``, or the row widths differ.  Callers that keep
+    the arguments unchanged across timed layers can bind the callable once
+    instead of re-validating on every publication.
+    """
+    if not _fused_kv_backup_available or transfer_kv_per_layer is None:
+        return None
+    if (
+        type(pool_k) is not DeepSeekV4PagedHostPool
+        or type(pool_v) is not DeepSeekV4PagedHostPool
+    ):
+        return None
+    item_bytes = pool_k.item_bytes
+    if item_bytes != pool_v.item_bytes:
+        return None
+    device_k, host_k = pool_k._validate_backup_rows_per_layer(
+        host_rows, device_rows, layer_k, source=source_k
+    )
+    device_v, host_v = pool_v._validate_backup_rows_per_layer(
+        host_rows, device_rows, layer_v, source=source_v
+    )
+    if device_k.shape[1] != device_v.shape[1] or host_k.shape[1] != host_v.shape[1]:
+        return None
+    if host_rows.numel() == 0:
+        return _noop_backup_kv_rows_per_layer
+    return functools.partial(
+        transfer_kv_per_layer,
+        src_k=device_k,
+        dst_k=host_k,
+        src_v=device_v,
+        dst_v=host_v,
+        src_indices=device_rows,
+        dst_indices=host_rows,
+        item_size=item_bytes,
+    )
+
+
+def backup_kv_rows_per_layer(
+    pool_k,
+    layer_k,
+    source_k,
+    pool_v,
+    layer_v,
+    source_v,
+    host_rows,
+    device_rows,
+) -> bool:
+    """Copy K and V rows with one fused native ``transfer_kv_per_layer``.
+
+    The same row indices address both components, so callers must first prove
+    the pair shares one device-row selection and one single-row host mapping.
+    Both pools run :meth:`DeepSeekV4PagedHostPool._validate_backup_rows_per_layer`,
+    so the fused launch enforces the same guards as ``backup_rows_per_layer``.
+
+    Returns ``False`` without copying when the fused op is unavailable, a pool
+    is not a plain native ``DeepSeekV4PagedHostPool``, or the row widths
+    differ; the caller then keeps the unchanged per-component fallback.
+    """
+    prepared = prepare_backup_kv_rows_per_layer(
+        pool_k,
+        layer_k,
+        source_k,
+        pool_v,
+        layer_v,
+        source_v,
+        host_rows,
+        device_rows,
+    )
+    if prepared is None:
+        return False
+    prepared()
+    return True
 
 
 class DeepSeekV4StateHostPool(HostKVCache):

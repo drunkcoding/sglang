@@ -69,3 +69,20 @@ class HiSparseHostPoolMixin:
         )
         host_indices = req_to_host_pool[req_pool_idx, :host_len]
         return host_indices[host_indices >= 0]
+
+    def release_paged_token_slots(
+        self,
+        req_to_host_pool: torch.Tensor,
+        req_to_host_pool_allocated_len: torch.Tensor,
+        req_pool_idx: int,
+    ) -> None:
+        """Free a request's allocated host slots and reset its host row."""
+        host_indices = self.allocated_host_indices(
+            req_to_host_pool,
+            req_pool_idx,
+            req_to_host_pool_allocated_len[req_pool_idx],
+        )
+        if host_indices.numel() > 0:
+            self.free(host_indices)
+        req_to_host_pool[req_pool_idx, :] = -1
+        req_to_host_pool_allocated_len[req_pool_idx] = 0

@@ -381,6 +381,14 @@ register_kernel(
 )
 register_kernel(
     KernelSpec(
+        op="attention.stable_qsa",
+        backend=KernelBackend.JIT,
+        target="sglang.kernels.ops.attention.fast_topk:stable_qsa",
+        capabilities=CUDA_ONLY,
+    )
+)
+register_kernel(
+    KernelSpec(
         op="attention.deep_select_topk",
         backend=KernelBackend.JIT,
         target="sglang.kernels.ops.attention.deep_select:topk",

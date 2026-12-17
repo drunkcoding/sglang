@@ -942,6 +942,33 @@ class TestGoldenModelOverrides(_IsolatedPublish):
                     pp_size=2,
                 )
 
+    def test_qwen4_language_model_only_support(self):
+        qwen4 = ("Qwen4ExpForConditionalGeneration", "qwen4_exp")
+        with override_platform(is_cuda=True):
+            sa = self._construct(*qwen4, language_model_only=True)
+            self.assertTrue(sa.language_model_only)
+            with self.assertRaisesRegex(
+                ValueError, "incompatible with --disaggregation-mode"
+            ):
+                self._construct(
+                    *qwen4, language_model_only=True, disaggregation_mode="prefill"
+                )
+            for flag in ("enable_prefix_mm_cache", "mm_enable_dp_encoder"):
+                with self.subTest(flag=flag):
+                    with self.assertRaisesRegex(
+                        ValueError, "--language-model-only cannot be combined with"
+                    ):
+                        self._construct(
+                            *qwen4, language_model_only=True, **{flag: True}
+                        )
+            # The allowlist stays selective: other architectures still fail.
+            with self.assertRaisesRegex(
+                ValueError, "language-model-only does not support"
+            ):
+                self._construct(
+                    "LlamaForCausalLM", "llama", language_model_only=True
+                )
+
     def test_qwen4_ple_file_requires_offload(self):
         qwen4 = ("Qwen4ExpForConditionalGeneration", "qwen4_exp")
         with override_platform(is_cuda=True):

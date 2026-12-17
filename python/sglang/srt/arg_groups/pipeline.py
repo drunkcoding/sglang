@@ -100,6 +100,7 @@ def run_resolution_pipeline(server_args: Any) -> None:
     from sglang.srt.arg_groups.validation_hook import (
         default_unset_prefill_decode_interval,
         handle_aux_hidden_state_capture,
+        validate_cb_compute_bound_admission,
         validate_experimental_sgl_marlin,
         validate_prefill_decode_interval,
         validate_response_store,
@@ -126,6 +127,7 @@ def run_resolution_pipeline(server_args: Any) -> None:
     if cfg.model_path.lower() in ["none", "dummy"]:
         from sglang.srt.arg_groups.boundary_reduction import resolve_boundary_reduction
 
+        run_hook(validate_cb_compute_bound_admission, server_args)
         run_post_process_pass(server_args, resolve_boundary_reduction)
         return
 
@@ -289,6 +291,7 @@ def run_resolution_pipeline(server_args: Any) -> None:
     # Handle multi-item scoring constraints. Must run after the above so
     # the final attention backend and chunked_prefill_size are in effect.
     run_hook(handle_multi_item_scoring, server_args)
+    run_hook(validate_cb_compute_bound_admission, server_args)
 
     # Backend-dependent half of --prefill-only-disable-kv-cache validation.
     # Must stay after _handle_attention_backend_compatibility() (above) and

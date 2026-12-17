@@ -293,3 +293,27 @@ class Schedule(msgspec.Struct):
             "pipeline parallelism."
         ),
     ] = None
+
+    # -------------------------------------------------------------------------
+    # Compute-bound continuous-batching admission (opt-in)
+    # -------------------------------------------------------------------------
+    cb_decode_horizon_tokens: A[
+        Optional[int],
+        (
+            "Reserve KV for the next H single-token decode steps per sequence "
+            "at each prefill admission, bounded by remaining generation length. "
+            "Disables priority preemption. Protects colocated standard decode "
+            "from KV exhaustion within this window, not speculative or block "
+            "decoding, external allocations, or steps beyond the window."
+        ),
+    ] = None
+    min_prefill_compute_tokens: A[
+        Optional[int],
+        (
+            "Target minimum scheduled prefill rows (including replay) during "
+            "decode. Defer up to eight feasible passes. Continuations, host "
+            "transfers, sessions, priority preemption and dLLM can proceed "
+            "below the target. The 2048-row default is capped by a positive "
+            "chunk size. Set 0 to disable deferral."
+        ),
+    ] = 2048

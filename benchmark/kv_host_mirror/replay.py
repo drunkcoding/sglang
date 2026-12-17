@@ -1286,8 +1286,9 @@ def main(argv=None):
     body = _load_body(args.request_file)
     expected_layers = _load_expected_layers(args.model, args.model_dir)
 
-    import sglang as sgl
     from transformers import AutoTokenizer
+
+    import sglang as sgl
 
     tok = AutoTokenizer.from_pretrained(args.tokenizer_dir, trust_remote_code=False)
     if args.real_request_indices:

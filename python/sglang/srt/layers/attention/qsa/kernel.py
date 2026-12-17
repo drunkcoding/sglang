@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Optional
 
 import torch
@@ -23,6 +24,46 @@ def average_pool_qsa_keys(key_groups: torch.Tensor) -> torch.Tensor:
             f"got {key_groups.shape}"
         )
     return key_groups.float().mean(dim=1).to(key_groups.dtype)
+
+
+@lru_cache(maxsize=None)
+def _needs_stable_topk(device: torch.device) -> bool:
+    # FlashInfer's deterministic FilteredTopK requests 128 KiB of dynamic
+    # shared memory per block. CUB cannot serve deterministic ragged top-k.
+    props = torch.cuda.get_device_properties(device)
+    return props.shared_memory_per_block_optin < 128 * 1024
+
+
+def _stable_ragged_topk(logits, starts, lengths, topk):
+    """Device-only fallback for finite scores with smaller-index tie breaking."""
+    rows, cols = logits.shape
+    # All valid indices survive when the matrix is narrower than the budget.
+    ranks = torch.arange(topk, device=logits.device, dtype=torch.int32)
+    if cols <= topk:
+        return torch.where(ranks < lengths[:, None], ranks, -1)
+
+    # Limit temporary sort storage for long prefills. Shape-only control flow
+    # keeps row bounds on the device, including during graph capture.
+    output = torch.empty((rows, topk), dtype=torch.int32, device=logits.device)
+    columns = torch.arange(cols, device=logits.device, dtype=torch.int32)
+    chunk = max(1, (1 << 20) // cols)
+    for offset in range(0, rows, chunk):
+        span = slice(offset, offset + chunk)
+        start = starts[span, None]
+        length = lengths[span, None]
+        valid = (columns >= start) & (columns < start + length)
+        scores = logits[span].masked_fill(~valid, -torch.inf)
+        # Stable descending order prefers the smaller absolute column on ties.
+        values, order = torch.sort(scores, dim=-1, descending=True, stable=True)
+        selected = order[:, :topk].to(torch.int32) - start
+        # FlashInfer returns selected blocks in index order with padding last.
+        ordered = (
+            torch.where(values[:, :topk] != -torch.inf, selected, cols)
+            .sort(dim=1)
+            .values
+        )
+        output[span] = torch.where(ordered == cols, -1, ordered)
+    return output
 
 
 def qsa_fast_topk(
@@ -55,6 +96,9 @@ def qsa_fast_topk(
 
     if logits.is_cuda:
         if is_batch_invariant_mode_enabled() and not is_hip():
+            if _needs_stable_topk(logits.device):
+                return _stable_ragged_topk(logits, starts, lengths, topk)
+
             from flashinfer import TopKTieBreak, top_k_ragged_transform
 
             return top_k_ragged_transform(

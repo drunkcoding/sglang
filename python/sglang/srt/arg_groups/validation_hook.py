@@ -916,6 +916,33 @@ def validate_prefill_decode_interval(server_args: Any):
         raise ValueError("--prefill-decode-interval-min-bs must be non-negative.")
 
 
+def validate_cb_compute_bound_admission(server_args: Any):
+    cfg = resolving_view(server_args)
+    if cfg.cb_decode_horizon_tokens is not None and cfg.cb_decode_horizon_tokens <= 0:
+        raise ValueError("--cb-decode-horizon-tokens must be a positive integer.")
+    if (
+        cfg.min_prefill_compute_tokens is not None
+        and cfg.min_prefill_compute_tokens < 0
+    ):
+        raise ValueError("--min-prefill-compute-tokens must be non-negative.")
+
+    # max_prefill_tokens can grow to the context length. Only an explicit
+    # positive chunk limit is a hard upper bound at this stage of resolution.
+    if (
+        cfg.min_prefill_compute_tokens is not None
+        and cfg.chunked_prefill_size is not None
+        and 0 < cfg.chunked_prefill_size < cfg.min_prefill_compute_tokens
+    ):
+        if cfg.min_prefill_compute_tokens == 2048:
+            declare_resolution(
+                server_args,
+                "prefill_compute_chunk_limit",
+                min_prefill_compute_tokens=cfg.chunked_prefill_size,
+            )
+            return
+        raise ValueError("--min-prefill-compute-tokens exceeds --chunked-prefill-size.")
+
+
 def default_unset_prefill_decode_interval(server_args: Any):
     """Leave Qwen3-VL Hopper free to pick 22; everyone else stays disabled."""
     from sglang.srt.arg_groups.overrides import declare_resolution

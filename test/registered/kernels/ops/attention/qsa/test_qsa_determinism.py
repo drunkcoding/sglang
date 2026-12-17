@@ -55,6 +55,18 @@ def test_qsa_topk_ragged_ties_and_graph(topk: int) -> None:
     torch.testing.assert_close(captured, expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("cols", [296, 512, 4096])
+def test_qsa_topk_batch_invariance(cols: int) -> None:
+    scores = torch.randint(0, 4, (4, cols), device="cuda").float()
+    starts = torch.tensor([0, 11, 0, 3], device="cuda", dtype=torch.int32)
+    ends = torch.tensor([0, 19, cols, cols], device="cuda", dtype=torch.int32)
+    batch = qsa_fast_topk(scores, starts, ends, 512)
+    for row in range(4):
+        span = slice(row, row + 1)
+        single = qsa_fast_topk(scores[span], starts[span], ends[span], 512)
+        torch.testing.assert_close(single, batch[span], rtol=0, atol=0)
+
+
 def test_qsa_decode_topk_repeatability(monkeypatch: pytest.MonkeyPatch) -> None:
     torch.manual_seed(42)
     logits = torch.randn(16, 2048, device="cuda").round()

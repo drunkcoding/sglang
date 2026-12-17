@@ -572,5 +572,7 @@ POSITIONAL_FIELD_ORDER = (
     "gc_freeze_on_idle_secs",
     "enable_dsa_fp4_indexer",
     "kda_dwdp_size",
+    "cb_decode_horizon_tokens",
+    "min_prefill_compute_tokens",
 )
 # fmt: on

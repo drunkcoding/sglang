@@ -8,6 +8,10 @@ from sglang.srt.layers.cp.base import get_cp_strategy, is_cp_sharded_padded
 from sglang.srt.layers.cp.utils import (
     get_cp_sharded_padded_allocation_tokens,
 )
+from sglang.srt.managers.cb_compute_bound_admission import (
+    PrefillPack,
+    cap_decode_reserve_tokens,
+)
 from sglang.srt.managers.prefill_delayer import PrefillDelayerSinglePassExecutor
 from sglang.srt.runtime_context import (
     get_context,
@@ -957,14 +961,19 @@ class PrefillAdder:
         self.log_replay_tokens = 0
         self.reprocessed_log_input_tokens = 0
 
+        schedule = get_schedule()
+        self.cb_decode_horizon_tokens = int(schedule.cb_decode_horizon_tokens or 0)
+        self.min_prefill_compute_tokens = int(schedule.min_prefill_compute_tokens or 0)
+        self.cb_pack: Optional[PrefillPack] = None
+
         if running_batch is not None:
-            # Estimate the offset in the remaining token space
-            self.memory_budget.total_offset += sum(
-                [
-                    self._get_running_request_total_token_offset(r)
-                    for r in running_batch.reqs
-                ]
+            running_tokens = sum(
+                self._get_running_request_total_token_offset(r)
+                for r in running_batch.reqs
             )
+            self.memory_budget.total_offset += running_tokens
+            if self.cb_decode_horizon_tokens:
+                self.memory_budget.reserve_running_windows(running_tokens)
 
         self.is_hybrid_swa = self.token_to_kv_pool_allocator.has_window_pool
         self.is_hybrid_ssm_cache = self.tree_cache.supports_mamba()
@@ -1038,17 +1047,22 @@ class PrefillAdder:
             else max_running_reqs * self.dllm_block_size
         )
 
-    def _get_running_request_total_token_offset(self, req: Req) -> int:
+    def _get_running_request_total_token_offset(self, req: Req) -> float:
+        if self.cb_decode_horizon_tokens:
+            # A one-token write can open a fresh page on every row. Round
+            # independently before summing. Neither EOS likelihood nor the
+            # legacy estimate clip can be used for a hard capacity bound.
+            return self.memory_budget.ceil_paged_tokens(self._swa_new_tokens(req))
         # Fixed-length requests cannot benefit from the early-EOS estimate.
         ratio = 1.0 if req.sampling_params.ignore_eos else self.new_token_ratio
-        return beam_decode_budget(
-            req,
+        prediction = (
             min(
                 (req.sampling_params.max_new_tokens - len(req.output_ids)),
                 CLIP_MAX_NEW_TOKENS,
             )
-            * ratio,
+            * ratio
         )
+        return beam_decode_budget(req, prediction)
 
     @property
     def rem_total_tokens(self):
@@ -1063,13 +1077,16 @@ class PrefillAdder:
         the remaining-then-clip order of add_one_req's max_new: clip-then-subtract
         would zero out a request that has already generated >= CLIP tokens but
         still has a long decode ahead, under-reserving its window."""
-        return beam_decode_budget(
-            req,
-            min(
-                max(req.sampling_params.max_new_tokens - len(req.output_ids), 0),
-                CLIP_MAX_NEW_TOKENS,
-            ),
-        )
+        remaining = max(req.sampling_params.max_new_tokens - len(req.output_ids), 0)
+        limit = self.cb_decode_horizon_tokens or CLIP_MAX_NEW_TOKENS
+        return beam_decode_budget(req, min(remaining, limit))
+
+    def _new_decode_reserve(self, req: Req, *, legacy_beam: bool = True) -> int:
+        """Match the selection price after retraction when lookahead is enabled."""
+        if self.cb_decode_horizon_tokens:
+            return self._swa_new_tokens(req)
+        legacy = min(req.sampling_params.max_new_tokens, CLIP_MAX_NEW_TOKENS)
+        return beam_decode_budget(req, legacy) if legacy_beam else legacy
 
     def _check_prefill_budget(
         self,
@@ -1515,7 +1532,7 @@ class PrefillAdder:
         self._update_prefill_budget(
             0,
             req.extend_len,
-            max_new_tokens,
+            cap_decode_reserve_tokens(max_new_tokens, self.cb_decode_horizon_tokens),
             req.retracted_stain,
             state_slots=self._state_slots_for_req(req),
             request_rows=self._request_rows_for_req(req),
@@ -1604,18 +1621,30 @@ class PrefillAdder:
         request_slot_reserve = self._request_slot_reserve_for_req(
             req, extend_input_len=new_len
         )
-        # The memory budget chose this chunk (`fit_chunk`); only a request
-        # slot reserve, which it does not see, is checked again.
-        if request_slot_reserve and not self.memory_budget.can_allocate_prefill(
+        # Fixed pools cut the continuation against available input space.
+        # Demand budgets also fit the continuation against *current* writes.
+        # Recheck both against the running horizon before letting it proceed.
+        # A final chunk starts a new decode row of its own.
+        decode = self._swa_new_tokens(req) if not truncated else 0
+        if (
+            request_slot_reserve or self.cb_decode_horizon_tokens
+        ) and not self.memory_budget.can_allocate_prefill(
             state_slots=self._state_slots_for_req(req),
             request_rows=self._request_rows_for_req(req),
             paged_input=(
                 self.ceil_paged_tokens(new_len)
                 + self.per_req_token_overhead
                 + request_slot_reserve
+                + (
+                    decode
+                    if self.cb_decode_horizon_tokens
+                    and not self.memory_budget.prices_by_demand
+                    else 0
+                )
             ),
+            is_chunked_continuation=bool(self.cb_decode_horizon_tokens),
             extend_input_len=new_len,
-            max_new_tokens=self._swa_new_tokens(req) if not truncated else 0,
+            max_new_tokens=decode,
             chunk_limit=self.rem_chunk_tokens,
             admitted_chunk_limit=_rem_tokens,
             cached_tokens=req.prefix_len,
@@ -1632,13 +1661,7 @@ class PrefillAdder:
         self._update_prefill_budget(
             prefix_tokens,
             req.extend_len,
-            (
-                beam_decode_budget(
-                    req, min(req.sampling_params.max_new_tokens, CLIP_MAX_NEW_TOKENS)
-                )
-                if not truncated
-                else 0
-            ),
+            self._new_decode_reserve(req) if not truncated else 0,
             req.retracted_stain,
             state_slots=self._state_slots_for_req(req),
             request_rows=self._request_rows_for_req(req),
@@ -1648,13 +1671,7 @@ class PrefillAdder:
             # credits them.
             cached_tokens=req.prefix_len,
             unfinished_input_len=cand_extend_input_len - new_len,
-            deferred_max_new_tokens=(
-                beam_decode_budget(
-                    req, min(req.sampling_params.max_new_tokens, CLIP_MAX_NEW_TOKENS)
-                )
-                if truncated
-                else 0
-            ),
+            deferred_max_new_tokens=(self._new_decode_reserve(req) if truncated else 0),
             admitted_chunk_limit=_rem_tokens,
         )
 
@@ -1693,9 +1710,13 @@ class PrefillAdder:
         paged_input = storage_input_len + self.per_req_token_overhead
         request_slot_reserve = self._request_slot_reserve_for_req(req)
         paged_input += request_slot_reserve
-        max_new = min(
-            max(req.sampling_params.max_new_tokens - len(req.output_ids), 0),
-            CLIP_MAX_NEW_TOKENS,
+        max_new = (
+            self._swa_new_tokens(req)
+            if self.cb_decode_horizon_tokens
+            else min(
+                max(req.sampling_params.max_new_tokens - len(req.output_ids), 0),
+                CLIP_MAX_NEW_TOKENS,
+            )
         )
         # The chunk limit this request runs and commits at.
         chunk_limit = self.rem_chunk_tokens
@@ -1719,7 +1740,14 @@ class PrefillAdder:
         fits = self.memory_budget.can_allocate_prefill(
             state_slots=self._state_slots_for_req(req),
             request_rows=self._request_rows_for_req(req),
-            paged_input=paged_input,
+            # Fixed-pool can_allocate_prefill only debits paged_input.
+            paged_input=paged_input
+            + (
+                max_new
+                if self.cb_decode_horizon_tokens
+                and not self.memory_budget.prices_by_demand
+                else 0
+            ),
             extend_input_len=cand_extend_input_len,
             max_new_tokens=self._swa_new_tokens(req),
             chunk_limit=self.rem_chunk_tokens,
@@ -1729,53 +1757,58 @@ class PrefillAdder:
         if not fits:
             return AddReqResult.NO_TOKEN
 
-        def add_req_state(r, insert_sort=False):
-            new_token_ratio = (
-                1.0 if r.sampling_params.ignore_eos else self.new_token_ratio
-            )
-            tokens_left = r.sampling_params.max_new_tokens * new_token_ratio - len(
-                r.output_ids
-            )
-            tokens_occupied = len(r.origin_input_ids) + len(r.output_ids)
+        # With an explicit horizon the joint check above already charges
+        # every active row without guessing EOS or crediting future frees.
+        # Do not impose a second, full-lifetime estimate on those requests.
+        if not self.cb_decode_horizon_tokens:
 
-            if tokens_left <= 0:
-                return
+            def add_req_state(r, insert_sort=False):
+                new_token_ratio = (
+                    1.0 if r.sampling_params.ignore_eos else self.new_token_ratio
+                )
+                tokens_left = r.sampling_params.max_new_tokens * new_token_ratio - len(
+                    r.output_ids
+                )
+                tokens_occupied = len(r.origin_input_ids) + len(r.output_ids)
 
-            if not insert_sort:
-                self.req_states.append((tokens_left, tokens_occupied))
-            else:
-                i = 0
-                for i in range(len(self.req_states)):
-                    if tokens_left <= self.req_states[i][0]:
-                        break
-                self.req_states.insert(i, (tokens_left, tokens_occupied))
+                if tokens_left <= 0:
+                    return
 
-        if self.req_states is None:
-            self.req_states = []
-            add_req_state(req)
-            if self.running_batch is not None:
-                for r in self.running_batch.reqs:
+                if not insert_sort:
+                    self.req_states.append((tokens_left, tokens_occupied))
+                else:
+                    i = 0
+                    for i in range(len(self.req_states)):
+                        if tokens_left <= self.req_states[i][0]:
+                            break
+                    self.req_states.insert(i, (tokens_left, tokens_occupied))
+
+            if self.req_states is None:
+                self.req_states = []
+                add_req_state(req)
+                if self.running_batch is not None:
+                    for r in self.running_batch.reqs:
+                        add_req_state(r)
+                for r in self.can_run_list:
                     add_req_state(r)
-            for r in self.can_run_list:
-                add_req_state(r)
-            self.req_states.sort(key=lambda x: x[0])
-        else:
-            add_req_state(req, insert_sort=True)
+                self.req_states.sort(key=lambda x: x[0])
+            else:
+                add_req_state(req, insert_sort=True)
 
-        # Window pools skip it: they admit a prompt in chunks it cannot hold whole,
-        # which this check, charging the whole prompt now, would refuse forever.
-        if not self.is_hybrid_swa and not self.memory_budget.ignore_eos_decode_fits(
-            self.req_states,
-            paged_input=paged_input,
-            reserve_tokens=IGNORE_EOS_RESERVE_TOKENS,
-            extend_input_len=cand_extend_input_len,
-            max_new_tokens=self._swa_new_tokens(req),
-            chunk_limit=chunk_limit,
-            state_slots=self._state_slots_for_req(req),
-            request_rows=self._request_rows_for_req(req),
-            cached_tokens=req.prefix_len,
-        ):
-            return AddReqResult.NO_TOKEN
+            # Window pools skip it: they admit a prompt in chunks it cannot hold whole,
+            # which this check, charging the whole prompt now, would refuse forever.
+            if not self.is_hybrid_swa and not self.memory_budget.ignore_eos_decode_fits(
+                self.req_states,
+                paged_input=paged_input,
+                reserve_tokens=IGNORE_EOS_RESERVE_TOKENS,
+                extend_input_len=cand_extend_input_len,
+                max_new_tokens=self._swa_new_tokens(req),
+                chunk_limit=chunk_limit,
+                state_slots=self._state_slots_for_req(req),
+                request_rows=self._request_rows_for_req(req),
+                cached_tokens=req.prefix_len,
+            ):
+                return AddReqResult.NO_TOKEN
 
         if (self.prefill_delayer_single_pass is not None) and (
             not self.prefill_delayer_single_pass.negotiate_should_allow_prefill(
@@ -1818,7 +1851,7 @@ class PrefillAdder:
             self._update_prefill_budget(
                 0,
                 req.extend_len,
-                min(req.sampling_params.max_new_tokens, CLIP_MAX_NEW_TOKENS),
+                self._new_decode_reserve(req, legacy_beam=False),
                 req.retracted_stain,
                 state_slots=self._state_slots_for_req(req),
                 request_rows=self._request_rows_for_req(req),
@@ -1856,8 +1889,8 @@ class PrefillAdder:
                 ),
                 # A budget that admitted the whole request commits the rest.
                 unfinished_input_len=cand_extend_input_len - trunc_len,
-                deferred_max_new_tokens=min(
-                    req.sampling_params.max_new_tokens, CLIP_MAX_NEW_TOKENS
+                deferred_max_new_tokens=self._new_decode_reserve(
+                    req, legacy_beam=False
                 ),
                 admitted_chunk_limit=chunk_limit,
             )
@@ -2029,8 +2062,8 @@ class PrefillAdder:
                     )
                     max_new_tokens = admission.max_new_tokens
                     if admission.is_chunked and not is_chunked:
-                        max_new_tokens = min(
-                            req.sampling_params.max_new_tokens, CLIP_MAX_NEW_TOKENS
+                        max_new_tokens = self._new_decode_reserve(
+                            req, legacy_beam=False
                         )
                     admission = _PrefillAdmission(
                         prefix_len,
@@ -2142,7 +2175,7 @@ class PrefillAdder:
             return AddReqResult.OTHER
 
         is_chunked = False
-        max_new_tokens = min(req.sampling_params.max_new_tokens, CLIP_MAX_NEW_TOKENS)
+        max_new_tokens = self._new_decode_reserve(req, legacy_beam=False)
         tile_tokens = input_tokens
         if self.dllm_config is not None:
             assert truncation_align_size is None, (
@@ -2222,18 +2255,24 @@ class PrefillAdder:
     ) -> None:
         assert req.prefix_len == admission.prefix_len
         req.extend_end = admission.prefix_len + admission.extend_len
-        req.lock = self.tree_cache.lock(req.last_node)
+        lock = self.tree_cache.lock(req.last_node)
+        if self.cb_pack is None:
+            req.lock = lock
+        else:
+            self.cb_pack.pin(req, lock)
         self.can_run_list.append(req)
         if admission.is_chunked:
             self.new_chunked_req = req
+        if admission.is_chunked:
+            reserve = 0
+        elif self.cb_decode_horizon_tokens and admission.max_new_tokens:
+            reserve = self._swa_new_tokens(req)
+        else:
+            reserve = beam_decode_budget(req, admission.max_new_tokens)
         self._update_prefill_budget(
             admission.prefix_len,
             admission.extend_len,
-            (
-                0
-                if admission.is_chunked
-                else beam_decode_budget(req, admission.max_new_tokens)
-            ),
+            reserve,
             req.retracted_stain,
             state_slots=state_slots,
             request_rows=self._request_rows_for_req(req),
@@ -2249,21 +2288,21 @@ class PrefillAdder:
                 else 0
             ),
             deferred_max_new_tokens=(
-                beam_decode_budget(
-                    req, min(req.sampling_params.max_new_tokens, CLIP_MAX_NEW_TOKENS)
-                )
-                if admission.is_chunked
-                else 0
+                self._new_decode_reserve(req) if admission.is_chunked else 0
             ),
             admitted_chunk_limit=admission.chunk_limit,
         )
-        self._account_prefill_cache_admission(req, admission.prefix_len)
+        if self.cb_pack is None:
+            self._account_prefill_cache_admission(req, admission.prefix_len)
 
     def preempt_to_schedule(self, req: Req) -> bool:
         """
         Preempt running requests to serve the new request if the priority threshold is met and token count sum is verified.
         Returns True if preemption was committed, and the new request can be scheduled.
         """
+        if self.cb_decode_horizon_tokens:
+            # Priority must not release rows protected by an admission.
+            return False
         if self.chunked_req_waits:
             # The pass admits no one while the unfinished chunked request
             # waits, so a preempted request would gain the new one nothing.
@@ -2295,7 +2334,7 @@ class PrefillAdder:
         min_tokens_to_remove = (
             len(req.full_untruncated_fill_ids)
             - req.prefix_len
-            + min(req.sampling_params.max_new_tokens, CLIP_MAX_NEW_TOKENS)
+            + self._new_decode_reserve(req, legacy_beam=False)
             + self._request_slot_reserve_for_req(req)
             - self.rem_total_tokens
         )

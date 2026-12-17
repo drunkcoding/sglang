@@ -786,7 +786,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     # CudaGraphBufferRegistry.extract_buffer) carry it over instead of dropping
     # it as a dynamic attribute; excluded from repr/eq. Must stay the last field
     # so positional construction order is unchanged.
-    kv_host_mirror: Optional["AsyncKVHostPool"] = field(
+    kv_host_mirror: Optional[AsyncKVHostPool] = field(
         default=None, repr=False, compare=False
     )
 

@@ -102,8 +102,8 @@ class TestBatchInvariantOps(CustomTestCase):
         )
 
     def test_deepgemm_random_bf16_batch_invariance(self):
-        if not batch_invariant_ops.ENABLE_JIT_DEEPGEMM:
-            self.skipTest("DeepGEMM is unavailable on this device")
+        if not batch_invariant_ops._ENABLE_MM_DEEPGEMM_BF16:
+            self.skipTest("Batch-invariant BF16 DeepGEMM is disabled on this device")
 
         deep_gemm = batch_invariant_ops.deep_gemm
         get_deterministic = getattr(deep_gemm, "get_deterministic_algorithms", None)
@@ -130,6 +130,18 @@ class TestBatchInvariantOps(CustomTestCase):
         finally:
             if original_mode is not None:
                 deep_gemm.use_deterministic_algorithms(original_mode)
+
+    def test_bf16_qwen_projection_invariance(self):
+        generator = torch.Generator(device=device_type).manual_seed(42)
+        a = torch.randn(2048, 2048, dtype=torch.bfloat16, generator=generator)
+        for n in (16, 128):
+            with self.subTest(n=n):
+                b = torch.randn(n, 2048, dtype=a.dtype, generator=generator).T
+                full = batch_invariant_ops.matmul_persistent(a, b)
+                self.assertTrue(torch.isfinite(full).all())
+                for m in (1, 16, 257):
+                    out = batch_invariant_ops.matmul_persistent(a[:m], b)
+                    torch.testing.assert_close(out, full[:m], rtol=0, atol=0)
 
     def test_small_matrices(self):
         """Test batch invariance with small matrix sizes"""

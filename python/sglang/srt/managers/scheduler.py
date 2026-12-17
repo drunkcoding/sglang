@@ -141,6 +141,10 @@ from sglang.srt.layers.quantization.fp8_utils import initialize_fp8_gemm_config
 from sglang.srt.layers.quantization.unquant import initialize_bf16_gemm_config
 from sglang.srt.lora.lora_drainer import LoRADrainer
 from sglang.srt.lora.lora_overlap_loader import LoRAOverlapLoader
+from sglang.srt.managers.cb_compute_bound_admission import (
+    MAX_DEFERRED_PASSES,
+    PrefillPack,
+)
 from sglang.srt.managers.deferred_output import ResponseCompletion
 from sglang.srt.managers.disagg_service import maybe_create_ascend_config_store
 from sglang.srt.managers.hisparse_coordinator import HiSparseCoordinator
@@ -256,6 +260,7 @@ from sglang.srt.managers.schedule_policy import (
     SchedulePolicy,
     mamba_prefill_chunk_grid,
 )
+from sglang.srt.managers.scheduler_components import qsa_recovery
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
 )
@@ -511,6 +516,8 @@ class Scheduler(
     SchedulerMlxOverlapMixin,
 ):
     """A scheduler that manages a tensor parallel GPU worker."""
+
+    qsa_restore_pending: bool = False
 
     # Logical-to-physical KV capacity ratio; defaults to 1 before pool init.
     kv_shard_widening: int = 1
@@ -1402,6 +1409,7 @@ class Scheduler(
         self._pd_role_switch_unhealthy = False
         # Set by the ShutdownReq handler to break the event loop for graceful shutdown.
         self.gracefully_exit = False
+        self._cb_deferred_passes = 0
         self.waiting_queue = IndexedReqList(ListKind.WAITING, abort=self._abort_waiting)
         # Read on every prefill pass, so cache it.
         self.log_schedule_decisions = get_observability().log_schedule_decisions
@@ -3908,7 +3916,10 @@ class Scheduler(
         if self.disaggregation_mode == DisaggregationMode.NULL:
             if self._abort_on_queued_limit(req):
                 return
-            self._prefetch_kvcache(req)
+            if is_retracted and req.kv.retraction_backup is not None:
+                self.qsa_restore_pending = True
+            else:
+                self._prefetch_kvcache(req)
             if self.uocr_runtime is None:
                 move([req], self.waiting_queue)
             elif not self.uocr_runtime.enqueue(
@@ -4248,8 +4259,8 @@ class Scheduler(
         self._pending_chunked_abort_req = None
         logger.debug(f"Abort chunked prefill request. {req.rid=}")
 
-    def _build_hisparse_decode_batch(self, reqs):
-        """Build a ScheduleBatch for hisparse requests transitioning from staging to decode."""
+    def _build_ready_decode_batch(self, reqs, *, restore_qsa=False):
+        """Seed decode directly from staged HiSparse or restored QSA state."""
         device = self.device
 
         batch = ScheduleBatch.init_new(
@@ -4261,6 +4272,9 @@ class Scheduler(
             enable_overlap=self.enable_overlap,
             spec_algorithm=self.spec_algorithm,
         )
+
+        if restore_qsa:
+            qsa_recovery.restore_row(batch)
 
         req_pool_indices = [r.kv.req_pool_idx for r in reqs]
         batch.req_pool_indices = torch.tensor(
@@ -4343,7 +4357,7 @@ class Scheduler(
         if self.enable_hisparse:
             ready_reqs = self.hisparse_coordinator.move_ready_reqs(self.running_reqs)
             if len(ready_reqs) > 0:
-                new_batch = self._build_hisparse_decode_batch(ready_reqs)
+                new_batch = self._build_ready_decode_batch(ready_reqs)
                 if running_batch.is_empty():
                     running_batch = new_batch
                 else:
@@ -4394,7 +4408,13 @@ class Scheduler(
         if running_batch.batch_size() < running_bs:
             running_batch.batch_is_full = False
 
-        if self.dllm_config is not None:
+        restored_qsa = False
+        if self.qsa_restore_pending:
+            running_batch, restored_qsa = qsa_recovery.try_resume(self, running_batch)
+
+        if self.qsa_restore_pending or restored_qsa:
+            new_batch = None
+        elif self.dllm_config is not None:
             new_batch = self.get_new_batch_dllm(running_batch, staged)
         elif self._should_defer_prefill(running_batch):
             new_batch = None
@@ -4720,6 +4740,19 @@ class Scheduler(
                     ),
                 )
 
+        # Select once, in policy order, including lazy bounded-LPM fallback.
+        # Only a new pack against active decode can be deferred. Continuations
+        # and dLLM's separate phase protocol must always make progress.
+        pack = None
+        if (
+            running_bs
+            and resumed_req is None
+            and self.dllm_config is None
+            and get_schedule().min_prefill_compute_tokens
+            and self._cb_deferred_passes < MAX_DEFERRED_PASSES
+        ):
+            pack = adder.cb_pack = PrefillPack()
+
         mamba_allocator = self.token_to_kv_pool_allocator.state_slots
         if mamba_allocator is not None:
             mamba_allocator.alloc_group_begin(len(self.waiting_queue))
@@ -4833,11 +4866,22 @@ class Scheduler(
                     if bounded_active:
                         self.policy.mark_admission_skipped(req)
                     continue
+            if pack is not None:
+                previous_end = req.extend_end
+                # A host transfer or session binding must retain its consumer.
+                must_run = req.needs_host_load_back() or req.session is not None
             res = adder.add_one_req(
                 req,
                 has_chunked_req=(self.chunked_req is not None),
                 truncation_align_size=self.truncation_align_size,
             )
+
+            if (
+                pack is not None
+                and adder.can_run_list
+                and adder.can_run_list[-1] is req
+            ):
+                pack.record(req, previous_end, must_run)
 
             if self.enable_lora:
                 running_loras.add(req.lora_id)
@@ -4876,6 +4920,15 @@ class Scheduler(
 
         if mamba_allocator is not None:
             mamba_allocator.alloc_group_end()
+
+        # Group allocation is closed before any threshold rejection. No queue
+        # ownership was transferred. The tentative budget dies with this adder.
+        if pack is not None and not pack.finish(adder, self._drop_unadmitted_match):
+            self._cb_deferred_passes += 1
+            running_batch.batch_is_full = False
+            return None, running_batch
+        if adder.can_run_list:
+            self._cb_deferred_passes = 0
 
         # Update waiting queue
         can_run_list: List[Req] = adder.can_run_list
@@ -5193,7 +5246,7 @@ class Scheduler(
                 else None
             )
             retracted_reqs, new_token_ratio, reqs_to_abort = batch.retract_decode(
-                self.request_retirer
+                self.request_retirer, backup_qsa=qsa_recovery.supports_qsa_recovery(self)
             )
             new_available_tokens = self.token_to_kv_pool_allocator.available_size()
             new_token_gained = new_available_tokens - old_available_tokens
@@ -6501,6 +6554,8 @@ class Scheduler(
         if new_version is None or new_version == get_serving().weight_version:
             return
 
+        if self.qsa_restore_pending:
+            qsa_recovery.invalidate_backups(self)
         old_version = get_serving().weight_version
         get_context().override("scheduler.weight_version", weight_version=new_version)
 
@@ -6625,6 +6680,8 @@ class Scheduler(
         holds one `(running_batch, last_batch)` pair per PP micro-batch, none in
         flight. PD prefill keeps the chunked request and a prefill already handed
         to transfer."""
+        if self.qsa_restore_pending:
+            qsa_recovery.invalidate_backups(self)
         retract_reqs = []
         for running_batch, last_batch in batches:
             retract_reqs += [r for r in running_batch.reqs if not r.finished()]

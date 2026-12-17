@@ -1,6 +1,7 @@
 # Adapted from https://github.com/thinking-machines-lab/batch_invariant_ops/blob/main/batch_invariant_ops/batch_invariant_ops.py
 
 import contextlib
+import logging
 from collections import namedtuple
 from collections.abc import Callable
 from typing import Any, Dict, Optional, Tuple
@@ -12,7 +13,11 @@ import triton.language as tl
 from sglang.srt.layers.deep_gemm_wrapper.configurer import ENABLE_JIT_DEEPGEMM
 from sglang.srt.utils import is_gfx95_supported, is_npu
 from sglang.srt.utils.common import calc_diff, get_bool_env_var
-from sglang.srt.utils.device import get_device_core_count, get_dispatch_device_backend
+from sglang.srt.utils.device import (
+    get_device_core_count,
+    get_device_sm,
+    get_dispatch_device_backend,
+)
 
 _is_npu = is_npu()
 _is_gfx95 = is_gfx95_supported()
@@ -25,6 +30,14 @@ if ENABLE_JIT_DEEPGEMM:
 _ENABLE_MM_DEEPGEMM = get_bool_env_var(
     "SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM", "1"
 )
+_ENABLE_MM_DEEPGEMM_BF16 = _ENABLE_MM_DEEPGEMM and ENABLE_JIT_DEEPGEMM
+# On SM12x, N <= 32 can select BLOCK_N=16, which fails the ldmatrix.x2
+# B-load assertion. N=40 is the next 16-byte-aligned BF16 width.
+_MIN_BF16_DEEPGEMM_N = 40 if get_device_sm() in (120, 121) else 16
+# Keep the projection on one backend across subsequent batch sizes (M).
+_failed_bf16_projections: set[tuple[torch.device, int, int, torch.dtype]] = set()
+logger = logging.getLogger(__name__)
+
 # If true, allows to fallback to batch variant gemm when the shape cannot be run in DeepGEMM
 _ENABLE_MM_FALLBACK_VARIANT = get_bool_env_var(
     "SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_FALLBACK_VARIANT", "0"
@@ -490,13 +503,6 @@ def _matmul_persistent_deepgemm(
         deep_gemm.use_deterministic_algorithms(True)
     try:
         deep_gemm.bf16_gemm_nn(a, b, out)
-    except RuntimeError as e:
-        raise RuntimeError(
-            f"DeepGEMM failed for matrix shapes M={M}, N={N}, K={K}. "
-            f"This typically occurs when dimensions are too small for DeepGEMM's TMA descriptors. "
-            f"Consider increasing MIN_DEEPGEMM_DIM in matmul_persistent() or disabling DeepGEMM "
-            f"for small matrices. Original error: {e}"
-        ) from e
     finally:
         if not deterministic:
             deep_gemm.use_deterministic_algorithms(False)
@@ -517,41 +523,53 @@ def matmul_persistent(
     K, N = b.shape
     out_dtype = out_dtype or a.dtype
 
-    # DeepGEMM has minimum dimension requirements for TMA descriptors
-    MIN_DEEPGEMM_DIM = 16
-    element_size = a.element_size()
-    deepgemm_tma_aligned = (N * element_size) % 16 == 0 and (K * element_size) % 16 == 0
+    bf16 = a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16
+    if bf16 and N < _MIN_BF16_DEEPGEMM_N:
+        return _matmul_persistent_triton(a=a, b=b, bias=bias, out_dtype=out_dtype)
 
     if (
-        _ENABLE_MM_DEEPGEMM
-        and ENABLE_JIT_DEEPGEMM
-        and (a.dtype == torch.bfloat16)
-        and (b.dtype == torch.bfloat16)
+        _ENABLE_MM_DEEPGEMM_BF16
+        and bf16
         and a.is_contiguous()
         and b.transpose(0, 1).is_contiguous()
-        and N >= MIN_DEEPGEMM_DIM
-        and deepgemm_tma_aligned
+        and N % 8 == 0
+        and K % 8 == 0
     ):
-        if _ENABLE_MM_COMPARISON_TEST:
-            out_triton = _matmul_persistent_triton(
-                a=a, b=b, bias=bias, out_dtype=out_dtype
-            )
-            out_deepgemm = _matmul_persistent_deepgemm(
-                a=a, b=b, bias=bias, out_dtype=out_dtype
-            )
-            diff = calc_diff(out_triton, out_deepgemm)
-            assert diff < 0.0001, f"{diff=} {out_triton=} {out_deepgemm=}"
-            # can be enabled for debugging
-            # print(
-            #     f"{diff=} "
-            #     f"{(out_triton - out_deepgemm).abs().mean()=} "
-            #     f"{(out_triton - out_deepgemm).abs().sum()=} "
-            #     f"{torch.sum(out_triton != out_deepgemm)=} "
-            # )
-            # print(f"{a=} {b=} {bias=} {out_triton=} {out_deepgemm=}")
-            return out_deepgemm
-
-        return _matmul_persistent_deepgemm(a=a, b=b, bias=bias, out_dtype=out_dtype)
+        key = (a.device, N, K, out_dtype)
+        if key not in _failed_bf16_projections:
+            try:
+                result = _matmul_persistent_deepgemm(
+                    a=a, b=b, bias=bias, out_dtype=out_dtype
+                )
+            except RuntimeError as exc:
+                # A bad CUDA context or failed capture cannot safely run another kernel.
+                if (
+                    isinstance(exc, torch.OutOfMemoryError)
+                    or "CUDA error:" in str(exc)
+                    or (a.is_cuda and torch.cuda.is_current_stream_capturing())
+                ):
+                    raise
+                _failed_bf16_projections.add(key)
+                logger.warning(
+                    "BF16 DeepGEMM failed on %s (M=%d, N=%d, K=%d, output=%s). "
+                    "Using batch-invariant Triton for this projection: %s",
+                    a.device,
+                    a.shape[0],
+                    N,
+                    K,
+                    out_dtype,
+                    exc,
+                )
+            else:
+                if _ENABLE_MM_COMPARISON_TEST:
+                    reference = _matmul_persistent_triton(
+                        a=a, b=b, bias=bias, out_dtype=out_dtype
+                    )
+                    diff = calc_diff(reference, result)
+                    assert diff < 0.0001, f"{diff=} {reference=} {result=}"
+                return result
+        # Never select the batch-variant fallback after a DeepGEMM failure.
+        return _matmul_persistent_triton(a=a, b=b, bias=bias, out_dtype=out_dtype)
 
     if _ENABLE_MM_FALLBACK_VARIANT and out_dtype == a.dtype:
         out = torch.einsum("ik,kj->ij", a, b)

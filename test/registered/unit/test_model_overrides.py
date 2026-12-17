@@ -965,9 +965,7 @@ class TestGoldenModelOverrides(_IsolatedPublish):
             with self.assertRaisesRegex(
                 ValueError, "language-model-only does not support"
             ):
-                self._construct(
-                    "LlamaForCausalLM", "llama", language_model_only=True
-                )
+                self._construct("LlamaForCausalLM", "llama", language_model_only=True)
 
     def test_qwen4_ple_file_requires_offload(self):
         qwen4 = ("Qwen4ExpForConditionalGeneration", "qwen4_exp")

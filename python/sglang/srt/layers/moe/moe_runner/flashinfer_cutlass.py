@@ -286,6 +286,11 @@ def sm120_cutlass_moe_enable_pdl(num_tokens: int) -> bool:
     return 0 < num_tokens <= max_tokens
 
 
+def sm120_cutlass_moe_enable_clc() -> bool:
+    """Enable Cluster Launch Control (CLC) persistent tile scheduling on SM120."""
+    return is_sm120() and envs.SGLANG_SM120_MOE_ENABLE_CLC.get()
+
+
 def _cutlass_fused_moe_pdl_kwargs(fn, num_tokens: int) -> dict:
     """Pass enable_pdl to FlashInfer cutlass_fused_moe only when supported."""
     import inspect
@@ -362,6 +367,7 @@ def _run_flashinfer_cutlass(
             # Preserve FlashInfer target/draft tactic discovery during autotuning.
             use_mtp=_sm120_mtp_mma_supported() and not _flashinfer_autotune_active(),
             enable_pdl=sm120_cutlass_moe_enable_pdl(x.shape[0]),
+            enable_clc=sm120_cutlass_moe_enable_clc(),
         )
         if result is not None:
             return _maybe_apply_routed_scaling_factor(result, quant_info, runner_config)

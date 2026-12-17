@@ -21,7 +21,7 @@ falls back cleanly to standard CUDA streams without failing startup.
 from __future__ import annotations
 
 import logging
-from contextlib import nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
@@ -107,10 +107,25 @@ class DisjointGreenContextStreams:
     _handles: Tuple[Any, ...] = ()
 
 
+def _dev_resource_sm_count(resource: Any) -> int:
+    """Read the actual SM count of a ``CUdevResource`` (``sm.smCount``)."""
+    sm = getattr(resource, "sm", None)
+    count = getattr(sm, "smCount", None)
+    if count is None:
+        raise RuntimeError("CUdevResource does not expose sm.smCount")
+    return int(count)
+
+
 def _try_create_driver_green_ctx_streams(
-    device_index: int, main_sms: int, side_sms: int
-) -> Optional[Tuple[Any, Any, Tuple[Any, ...]]]:
-    """Attempt to carve two disjoint Green Contexts via CUDA Driver API."""
+    device_index: int, config: GreenContextConfig
+) -> Optional[Tuple[Any, Any, Tuple[Any, ...], int, int]]:
+    """Attempt to carve two disjoint Green Contexts via CUDA Driver API.
+
+    Uses a single ``cuDevSmResourceSplitByCount`` call: the split group is the
+    side partition and the returned remainder is the disjoint main partition
+    (splitting the remainder a second time fails with illegal state). Sizes are
+    computed from the device resource's actual ``sm.smCount`` and verified.
+    """
     import torch
 
     # Prefer cuda.bindings.driver (CUDA 12.8+/13.x); fall back to cuda.cuda.
@@ -151,17 +166,29 @@ def _try_create_driver_green_ctx_streams(
         )
     )
 
-    # First carve side_sms, keeping remainder for main Green Context.
+    actual_sms = _dev_resource_sm_count(sm_res)
+    main_sms, side_sms = compute_sm_split(actual_sms, config)
+
+    # Single split: carve side_sms; the remainder is the disjoint main partition.
     side_groups, _, remainder = _check(
         driver.cuDevSmResourceSplitByCount(1, sm_res, 0, side_sms)
     )
     side_res = side_groups[0] if isinstance(side_groups, (list, tuple)) else side_groups
+    main_res = remainder
 
-    # Second carve main_sms from the disjoint remainder (never Primary Context).
-    main_groups, _, _ = _check(
-        driver.cuDevSmResourceSplitByCount(1, remainder, 0, main_sms)
-    )
-    main_res = main_groups[0] if isinstance(main_groups, (list, tuple)) else main_groups
+    side_count = _dev_resource_sm_count(side_res)
+    main_count = _dev_resource_sm_count(main_res)
+    if (
+        side_count != side_sms
+        or main_count < config.min_main_sms
+        or side_count + main_count != actual_sms
+    ):
+        raise RuntimeError(
+            f"Unexpected Green Context SM partition for {actual_sms} SMs: "
+            f"requested side={side_sms} (main~{main_sms}), "
+            f"got side={side_count}, main={main_count}"
+        )
+    main_sms, side_sms = main_count, side_count
 
     (side_desc,) = _check(driver.cuDevResourceGenerateDesc([side_res], 1))
     (main_desc,) = _check(driver.cuDevResourceGenerateDesc([main_res], 1))
@@ -188,7 +215,13 @@ def _try_create_driver_green_ctx_streams(
     main_stream = torch.cuda.ExternalStream(
         int(main_cu_stream), device=torch.device("cuda", device_index)
     )
-    return main_stream, side_stream, (main_ctx, side_ctx, main_cu_stream, side_cu_stream)
+    return (
+        main_stream,
+        side_stream,
+        (main_ctx, side_ctx, main_cu_stream, side_cu_stream),
+        main_sms,
+        side_sms,
+    )
 
 
 def create_disjoint_green_ctx_streams(
@@ -213,13 +246,10 @@ def create_disjoint_green_ctx_streams(
         return None
 
     try:
-        main_sms, side_sms = compute_sm_split(total_sms, cfg)
+        created = _try_create_driver_green_ctx_streams(dev_idx, cfg)
     except ValueError as exc:
         logger.warning("Skipping CUDA Green Context setup: %s", exc)
         return None
-
-    try:
-        created = _try_create_driver_green_ctx_streams(dev_idx, main_sms, side_sms)
     except Exception as exc:
         logger.warning(
             "CUDA Green Context driver initialization failed on device %d (%s); "
@@ -229,37 +259,42 @@ def create_disjoint_green_ctx_streams(
         )
         created = None
 
-    if created is None:
+    if created is not None:
+        main_stream, side_stream, handles, main_sms, side_sms = created
+        logger.info(
+            "Initialized disjoint CUDA Green Contexts on device %d (SM%d.%d, %d SMs): "
+            "main=%d SMs, side=%d SMs.",
+            dev_idx,
+            props.major,
+            props.minor,
+            total_sms,
+            main_sms,
+            side_sms,
+        )
         return DisjointGreenContextStreams(
             device_index=dev_idx,
             total_sms=total_sms,
             main_sms=main_sms,
             side_sms=side_sms,
-            main_stream=torch.cuda.Stream(device=dev_idx),
-            side_stream=torch.cuda.Stream(device=dev_idx),
-            is_green_ctx=False,
+            main_stream=main_stream,
+            side_stream=side_stream,
+            is_green_ctx=True,
+            _handles=handles,
         )
 
-    main_stream, side_stream, handles = created
-    logger.info(
-        "Initialized disjoint CUDA Green Contexts on device %d (SM%d.%d, %d SMs): "
-        "main=%d SMs, side=%d SMs.",
-        dev_idx,
-        props.major,
-        props.minor,
-        total_sms,
-        main_sms,
-        side_sms,
-    )
+    try:
+        main_sms, side_sms = compute_sm_split(total_sms, cfg)
+    except ValueError as exc:
+        logger.warning("Skipping CUDA Green Context setup: %s", exc)
+        return None
     return DisjointGreenContextStreams(
         device_index=dev_idx,
         total_sms=total_sms,
         main_sms=main_sms,
         side_sms=side_sms,
-        main_stream=main_stream,
-        side_stream=side_stream,
-        is_green_ctx=True,
-        _handles=handles,
+        main_stream=torch.cuda.Stream(device=dev_idx),
+        side_stream=torch.cuda.Stream(device=dev_idx),
+        is_green_ctx=False,
     )
 
 
@@ -284,13 +319,14 @@ def maybe_init_qwen4_green_ctx_streams(
             return None
 
     streams = create_disjoint_green_ctx_streams(config=config)
-    if streams is None:
+    if streams is None or not streams.is_green_ctx:
+        # Disabled or driver fallback: keep ordinary streams untouched.
         return None
 
     if runtime_ctx is None:
-        from sglang.srt.runtime_context import get_runtime_context
+        from sglang.srt.runtime_context import get_context
 
-        runtime_ctx = get_runtime_context()
+        runtime_ctx = get_context()
 
     runtime_ctx.set_stream("main_green", streams.main_stream)
     runtime_ctx.set_stream("alt", streams.side_stream)
@@ -301,25 +337,44 @@ def maybe_init_qwen4_green_ctx_streams(
     return streams
 
 
+@contextmanager
 def get_main_green_stream_context(runtime_ctx: Any = None):
-    """Return a stream context manager for ``main_green`` if registered, else nullcontext."""
+    """Run inside the registered ``main_green`` stream, if any.
+
+    Yields the registered torch stream, or ``None`` when Green Contexts are
+    disabled/unavailable (callers must keep the ordinary current-stream path).
+    Entry waits on the caller's current stream; exit makes the caller's stream
+    wait on ``main_green`` even when the body raises.
+    """
     if runtime_ctx is None:
         try:
-            from sglang.srt.runtime_context import get_runtime_context
+            from sglang.srt.runtime_context import get_context
 
-            runtime_ctx = get_runtime_context()
+            runtime_ctx = get_context()
         except Exception:
-            return nullcontext()
+            runtime_ctx = None
 
     streams_map = getattr(getattr(runtime_ctx, "resources", None), "streams", None)
-    if not streams_map or "main_green" not in streams_map:
-        return nullcontext()
+    main_stream = streams_map.get("main_green") if streams_map else None
+    if main_stream is None:
+        yield None
+        return
 
     import torch
 
-    main_stream = streams_map["main_green"]
-    current = torch.cuda.current_stream()
-    if main_stream == current:
-        return nullcontext()
-    main_stream.wait_stream(current)
-    return torch.cuda.stream(main_stream)
+    try:
+        outer = torch.cuda.current_stream()
+    except Exception:
+        yield None
+        return
+
+    if main_stream == outer:
+        yield None
+        return
+
+    main_stream.wait_stream(outer)
+    with torch.cuda.stream(main_stream):
+        try:
+            yield main_stream
+        finally:
+            outer.wait_stream(main_stream)

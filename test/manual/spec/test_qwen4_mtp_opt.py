@@ -15,7 +15,7 @@ import sys
 import types
 import unittest
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 SRT_ROOT = REPO_ROOT / "python" / "sglang" / "srt"
 
 
@@ -304,7 +304,9 @@ class TestQwen4MtpOpt(unittest.TestCase):
         # and dense reshape for fixed-width verify rows (B sequences x W tokens).
         seq_count, row_width, ngram_size = 5, 2, 3
         total_tokens = seq_count * row_width
-        history = [[100 * b + h for h in range(ngram_size - 1)] for b in range(seq_count)]
+        history = [
+            [100 * b + h for h in range(ngram_size - 1)] for b in range(seq_count)
+        ]
         tokens = [1000 + i for i in range(total_tokens)]
 
         # Legacy scatter into [B, W]

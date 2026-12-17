@@ -248,6 +248,7 @@ class TestDocumentedBooleanKnobs(unittest.TestCase):
     read site, `true` was ignored and even turned the MLA RoPE fusion off."""
 
     DOCUMENTED_DEFAULTS = {
+        "SGLANG_ENABLE_QSA_DIRECT_VERIFY": True,
         "SGLANG_SKIP_P2P_CHECK": False,
         "SGLANG_FUSED_MLA_ENABLE_ROPE_FUSION": True,
         "SGLANG_BLOCK_NONZERO_RANK_CHILDREN": True,

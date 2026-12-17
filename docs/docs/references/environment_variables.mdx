@@ -261,13 +261,13 @@ SGLang supports various environment variables that can be used to configure its 
     </tr>
 <tr>
       <td style={{padding: "9px 12px", fontWeight: 500, backgroundColor: "rgba(255,255,255,0.02)"}}><code>SGLANG_ENABLE_QSA_DIRECT_DECODE</code></td>
-      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.05)"}}>Set to <code>1</code> to read selected BF16 KV pages directly during QSA decode on SM120. Requires at least 128 rows, 4 or 8 local query heads, one KV head, head dimension 256, and 512 blocks of 4 tokens. Other shapes and speculative verification keep the existing attention path.</td>
+      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.05)"}}>Set to <code>1</code> to read selected BF16 KV pages directly during QSA decode on SM120. Requires at least 128 rows, 4 or 8 local query heads, one KV head, head dimension 256, and 512 blocks of 4 tokens. Other decode shapes keep the existing attention path. The verification switch is independent.</td>
       <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.02)"}}><code>False</code></td>
     </tr>
 <tr>
       <td style={{padding: "9px 12px", fontWeight: 500, backgroundColor: "rgba(255,255,255,0.02)"}}><code>SGLANG_ENABLE_QSA_DIRECT_VERIFY</code></td>
-      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.05)"}}>Set to <code>1</code> to read BF16 KV directly for QSA target verification on SM120. Supports request-major top-1 chains of 2–4 tokens with 4 or 8 local query heads, one KV head, head dimension 256 and 512 blocks of 4 tokens. Independent of the ordinary decode switch. Tree verification keeps the existing path.</td>
-      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.02)"}}><code>False</code></td>
+      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.05)"}}>QSA target verification reads BF16 KV directly by default on SM120. Set to <code>0</code> to disable direct verification. Supports request-major top-1 chains of 2–4 tokens with 4 or 8 local query heads, one KV head, head dimension 256 and 512 blocks of 4 tokens. Independent of the ordinary decode switch. Trees and unsupported shapes use the existing verification path.</td>
+      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.02)"}}><code>True</code></td>
     </tr>
 <tr>
       <td style={{padding: "9px 12px", fontWeight: 500, backgroundColor: "rgba(255,255,255,0.02)"}}><code>SGLANG_SKIP_SOFTMAX_PREFILL_THRESHOLD_SCALE_FACTOR</code></td>

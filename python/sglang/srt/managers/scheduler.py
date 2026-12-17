@@ -262,6 +262,7 @@ from sglang.srt.managers.scheduler_components.batch_result_processor import (
 from sglang.srt.managers.scheduler_components.deferred_responses import (
     DeferredResponses,
 )
+from sglang.srt.managers.scheduler_components.dp_wave_pacer import DPWavePacer
 from sglang.srt.managers.scheduler_components.dp_attn import (
     DRAIN_STATE_NO_LISTENER,
     MLP_SYNC_CARRIES_DRAIN_STATE,
@@ -913,12 +914,21 @@ class Scheduler(
 
         self.recv_from_tokenizer = self.ipc_channels.recv_from_tokenizer
         dp_rank = get_parallel().dp_rank if get_parallel().dp_rank is not None else 0
+        publish_interval = get_observability().load_snapshot_publish_interval
+        if (
+            get_parallel().attn_dp_size > 1
+            and get_parallel().load_balance_method == "slot_kv_balanced"
+        ):
+            publish_interval = min(
+                int(publish_interval),
+                max(1, envs.SGLANG_DP_LB_PUBLISH_INTERVAL.get()),
+            )
         try:
             self.load_snapshot_writer = create_load_snapshot_writer(
                 port_args,
                 get_parallel().num_dp_ranks,
                 dp_rank,
-                publish_interval=get_observability().load_snapshot_publish_interval,
+                publish_interval=publish_interval,
             )
         except Exception as e:
             logger.warning("load snapshot writer init failed: %s", e)
@@ -1444,6 +1454,28 @@ class Scheduler(
         self.prefill_decode_interval_min_bs = (
             get_schedule().prefill_decode_interval_min_bs
         )
+        wave_pacing_enabled = (
+            envs.SGLANG_ENABLE_DP_WAVE_PACING.get()
+            and self.require_mlp_sync
+            and get_parallel().attn_dp_size > 1
+            and self.prefill_decode_interval == 0
+        )
+        self.dp_wave_pacer = DPWavePacer(
+            enabled=wave_pacing_enabled,
+            interval=max(0, envs.SGLANG_DP_WAVE_INTERVAL.get()),
+            min_decode_tokens=max(0, envs.SGLANG_DP_WAVE_MIN_DECODE_TOKENS.get()),
+            max_global_prefill_tokens=max(
+                0, envs.SGLANG_DP_WAVE_MAX_GLOBAL_PREFILL_TOKENS.get()
+            ),
+        )
+        if wave_pacing_enabled:
+            logger.info(
+                "Enabled rank-invariant DP wave pacing "
+                "(interval=%d, min_decode_tokens=%d, max_global_prefill_tokens=%d).",
+                self.dp_wave_pacer.interval,
+                self.dp_wave_pacer.min_decode_tokens,
+                self.dp_wave_pacer.max_global_prefill_tokens,
+            )
         uses_transformers_backend = (
             get_resolved_model_impl(self.model_config) == ModelImpl.TRANSFORMERS
         )
@@ -1487,6 +1519,9 @@ class Scheduler(
             self.dynamic_chunk_sizer = sizer
 
     def _should_defer_prefill(self, running_batch: ScheduleBatch) -> bool:
+        pacer = getattr(self, "dp_wave_pacer", None)
+        if pacer is not None and pacer.enabled:
+            return pacer.should_defer_prefill()
         if self._prefill_decode_interval_remaining == 0:
             return False
 
@@ -1506,6 +1541,11 @@ class Scheduler(
         return True
 
     def _negotiate_prefill_delayer_while_deferring(self) -> None:
+        # Rank-invariant wave pacing defers every DP rank in strict lockstep,
+        # so no peer enters get_new_batch_prefill / prefill_delayer.
+        pacer = getattr(self, "dp_wave_pacer", None)
+        if pacer is not None and pacer.enabled:
+            return
         # A DP peer below prefill_decode_interval_min_bs does not defer and runs
         # the delayer's all-gather; join it with nothing to prefill.
         if (
@@ -1519,6 +1559,10 @@ class Scheduler(
         ).finalize(actual_prefill_bs=0)
 
     def _arm_prefill_decode_interval(self, batch: Optional[ScheduleBatch]) -> None:
+        pacer = getattr(self, "dp_wave_pacer", None)
+        if pacer is not None and pacer.enabled:
+            pacer.observe_and_arm(batch)
+            return
         if self.prefill_decode_interval == 0 or batch is None:
             return
 

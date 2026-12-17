@@ -277,13 +277,32 @@ def _prepare_input(
 
 
 def sm120_cutlass_moe_enable_pdl(num_tokens: int) -> bool:
-    """Enable PDL on SM120 CUTLASS MoE for small/medium token counts to hide
-    inter-kernel drain bubbles without causing register/SMEM contention on
-    full-SM prefills."""
+    """Explicit PDL gate for SM120 CUTLASS MoE within the token cap.
+
+    This preserves the historical all-shapes-within-cap behavior when the env
+    is explicitly enabled. Callers selecting shapes for paths that must stay
+    conservative when the env is unset use ``sm120_native_moe_enable_pdl`` or
+    ``_cutlass_fused_moe_pdl_kwargs`` instead.
+    """
     if not is_sm120() or not envs.SGLANG_SM120_MOE_ENABLE_PDL.get():
         return False
     max_tokens = envs.SGLANG_SM120_MOE_PDL_MAX_TOKENS.get()
     return 0 < num_tokens <= max_tokens
+
+
+def sm120_native_moe_enable_pdl(num_tokens: int, paired: bool = False) -> bool:
+    """PDL decision for the native SM120 NVFP4 MoE kernel.
+
+    Defaults when ``SGLANG_SM120_MOE_ENABLE_PDL`` is unset: only the measured
+    nonpaired decode shapes M=2,3 enable PDL (within
+    ``SGLANG_SM120_MOE_PDL_MAX_TOKENS``). Explicit ``1`` allows all native
+    shapes within the cap; explicit ``0`` disables PDL.
+    """
+    if not sm120_cutlass_moe_enable_pdl(num_tokens):
+        return False
+    if envs.SGLANG_SM120_MOE_ENABLE_PDL.is_set():
+        return True
+    return not paired and num_tokens in (2, 3)
 
 
 def sm120_cutlass_moe_enable_clc() -> bool:
@@ -292,9 +311,16 @@ def sm120_cutlass_moe_enable_clc() -> bool:
 
 
 def _cutlass_fused_moe_pdl_kwargs(fn, num_tokens: int) -> dict:
-    """Pass enable_pdl to FlashInfer cutlass_fused_moe only when supported."""
+    """Pass enable_pdl to FlashInfer cutlass_fused_moe only when supported.
+
+    An unset ``SGLANG_SM120_MOE_ENABLE_PDL`` (default) never opts FlashInfer
+    into PDL; only an explicit ``1`` enables it within the token cap. Disabled
+    paths return before inspecting ``fn``'s signature.
+    """
     import inspect
 
+    if not envs.SGLANG_SM120_MOE_ENABLE_PDL.is_set():
+        return {}
     if not sm120_cutlass_moe_enable_pdl(num_tokens):
         return {}
     try:
@@ -366,7 +392,9 @@ def _run_flashinfer_cutlass(
             pair_w2_weight=quant_info.pair_w2_weight,
             # Preserve FlashInfer target/draft tactic discovery during autotuning.
             use_mtp=_sm120_mtp_mma_supported() and not _flashinfer_autotune_active(),
-            enable_pdl=sm120_cutlass_moe_enable_pdl(x.shape[0]),
+            enable_pdl=sm120_native_moe_enable_pdl(
+                x.shape[0], paired=quant_info.pair_w2_weight is not None
+            ),
             enable_clc=sm120_cutlass_moe_enable_clc(),
         )
         if result is not None:

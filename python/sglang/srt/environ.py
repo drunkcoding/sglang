@@ -1421,6 +1421,9 @@ class Envs:
     SGLANG_OPT_SM120_NVFP4_PHASE_LAYOUT = EnvBool(False)
     # Enable Programmatic Dependent Launch (PDL) for SM120 MoE kernels at or
     # below SGLANG_SM120_MOE_PDL_MAX_TOKENS to eliminate inter-kernel bubbles.
+    # Default (unset) auto-enables only the native nonpaired NVFP4 kernel at
+    # M=2,3 and never opts FlashInfer into PDL. Explicit 1 enables all
+    # supported SM120 paths within the cap; explicit 0 disables PDL.
     SGLANG_SM120_MOE_ENABLE_PDL = EnvBool(True)
     SGLANG_SM120_MOE_PDL_MAX_TOKENS = EnvInt(256)
     # Enable Cluster Launch Control (CLC) dynamic persistent tile scheduling

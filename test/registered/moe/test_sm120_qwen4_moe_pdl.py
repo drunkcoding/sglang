@@ -52,6 +52,9 @@ class TestSm120Qwen4MoePdl(unittest.TestCase):
             def get(self):
                 return self._value
 
+            def is_set(self):
+                return True
+
         state = {"sm120": True, "enable": True, "max_tokens": 256}
         envs = types.SimpleNamespace(
             SGLANG_SM120_MOE_ENABLE_PDL=_EnvVal(True),
@@ -90,6 +93,79 @@ class TestSm120Qwen4MoePdl(unittest.TestCase):
         self.assertEqual(pdl_kwargs(fn_with_pdl, 32), {"enable_pdl": True})
         self.assertEqual(pdl_kwargs(fn_with_pdl, 512), {})
         self.assertEqual(pdl_kwargs(fn_without_pdl, 32), {})
+
+    def test_sm120_native_pdl_default_and_explicit(self):
+        class _EnvVal:
+            def __init__(self, value, is_set=True):
+                self._value = value
+                self._is_set = is_set
+
+            def get(self):
+                return self._value
+
+            def is_set(self):
+                return self._is_set
+
+        state = {"sm120": True}
+        envs = types.SimpleNamespace(
+            SGLANG_SM120_MOE_ENABLE_PDL=_EnvVal(True, is_set=False),
+            SGLANG_SM120_MOE_PDL_MAX_TOKENS=_EnvVal(256),
+        )
+        ns = _exec_functions_from_file(
+            "python/sglang/srt/layers/moe/moe_runner/flashinfer_cutlass.py",
+            [
+                "sm120_cutlass_moe_enable_pdl",
+                "sm120_native_moe_enable_pdl",
+                "_cutlass_fused_moe_pdl_kwargs",
+            ],
+            {"is_sm120": lambda: state["sm120"], "envs": envs},
+        )
+        native_pdl = ns["sm120_native_moe_enable_pdl"]
+        pdl_kwargs = ns["_cutlass_fused_moe_pdl_kwargs"]
+
+        def fn_with_pdl(x, enable_pdl=False):
+            return x, enable_pdl
+
+        class _NoInspect:
+            __signature__ = property(
+                lambda self: (_ for _ in ()).throw(
+                    AssertionError("signature inspected on disabled path")
+                )
+            )
+
+        no_inspect = _NoInspect()
+
+        # Unset env (default): only native nonpaired M=2,3 within cap.
+        self.assertEqual(
+            [native_pdl(m) for m in (1, 2, 3, 4)], [False, True, True, False]
+        )
+        self.assertFalse(native_pdl(2, paired=True))
+        self.assertFalse(native_pdl(3, paired=True))
+        self.assertEqual(pdl_kwargs(fn_with_pdl, 2), {})
+        self.assertEqual(pdl_kwargs(no_inspect, 2), {})
+
+        envs.SGLANG_SM120_MOE_PDL_MAX_TOKENS = _EnvVal(2)
+        self.assertTrue(native_pdl(2))
+        self.assertFalse(native_pdl(3))
+        envs.SGLANG_SM120_MOE_PDL_MAX_TOKENS = _EnvVal(256)
+
+        # Explicit 1: all native shapes (paired included) and FlashInfer within cap.
+        envs.SGLANG_SM120_MOE_ENABLE_PDL = _EnvVal(True, is_set=True)
+        self.assertEqual([native_pdl(m) for m in (1, 2, 3, 4)], [True] * 4)
+        self.assertTrue(native_pdl(1, paired=True))
+        self.assertTrue(native_pdl(4, paired=True))
+        self.assertEqual(pdl_kwargs(fn_with_pdl, 2), {"enable_pdl": True})
+        envs.SGLANG_SM120_MOE_PDL_MAX_TOKENS = _EnvVal(3)
+        self.assertFalse(native_pdl(4))
+        self.assertEqual(pdl_kwargs(fn_with_pdl, 4), {})
+        envs.SGLANG_SM120_MOE_PDL_MAX_TOKENS = _EnvVal(256)
+
+        # Explicit 0: disables everything, no signature inspection.
+        envs.SGLANG_SM120_MOE_ENABLE_PDL = _EnvVal(False, is_set=True)
+        self.assertEqual([native_pdl(m) for m in (1, 2, 3, 4)], [False] * 4)
+        self.assertFalse(native_pdl(2, paired=True))
+        self.assertEqual(pdl_kwargs(fn_with_pdl, 2), {})
+        self.assertEqual(pdl_kwargs(no_inspect, 2), {})
 
     def test_sm120_nvfp4_moe_plumbs_enable_pdl(self):
         path = os.path.join(

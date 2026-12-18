@@ -1983,7 +1983,16 @@ class Qwen4ExpLayerExtensionMixin:
     def _run_ffn_stage(
         self, hidden_states: torch.Tensor, forward_batch: ForwardBatch
     ) -> torch.Tensor:
-        hidden_states = self.ffn_boundary.prepare(hidden_states, forward_batch)
+        from sglang.srt.utils.qwen4_nvtx import NVTX_HC_FFN_PREP, NVTX_MOE_FFN, nvtx_range
+
+        with nvtx_range(NVTX_HC_FFN_PREP):
+            hidden_states = self.ffn_boundary.prepare(hidden_states, forward_batch)
+        with nvtx_range(NVTX_MOE_FFN):
+            return self._run_ffn_stage_body(hidden_states, forward_batch)
+
+    def _run_ffn_stage_body(
+        self, hidden_states: torch.Tensor, forward_batch: ForwardBatch
+    ) -> torch.Tensor:
         if (
             self._decode_moe_comm is not None
             and hidden_states.shape[0] == 1
@@ -2064,21 +2073,29 @@ class Qwen4ExpLinearDecoderLayer(
         hidden_states: torch.Tensor,
         **kwargs,
     ):
-        forward_batch = kwargs.get("forward_batch", None)
-
-        hidden_states = self._prepare_attn_stage(
-            hidden_states, forward_batch, kwargs.get("ple_batch")
+        from sglang.srt.utils.qwen4_nvtx import (
+            NVTX_GDN,
+            NVTX_HC_ATTN_PREP,
+            nvtx_range,
         )
 
+        forward_batch = kwargs.get("forward_batch", None)
+
+        with nvtx_range(NVTX_HC_ATTN_PREP):
+            hidden_states = self._prepare_attn_stage(
+                hidden_states, forward_batch, kwargs.get("ple_batch")
+            )
+
         if not forward_batch.forward_mode.is_idle():
-            if get_forward().sp_active:
-                hidden_states = layernorm_sp.run_replicated_token_rows(
-                    hidden_states,
-                    lambda full_tokens: self.linear_attn(full_tokens, forward_batch),
-                    output_is_tp_partial=True,
-                )
-            else:
-                hidden_states = self.linear_attn(hidden_states, forward_batch)
+            with nvtx_range(NVTX_GDN):
+                if get_forward().sp_active:
+                    hidden_states = layernorm_sp.run_replicated_token_rows(
+                        hidden_states,
+                        lambda full_tokens: self.linear_attn(full_tokens, forward_batch),
+                        output_is_tp_partial=True,
+                    )
+                else:
+                    hidden_states = self.linear_attn(hidden_states, forward_batch)
 
         hidden_states = self.attn_boundary.finish(hidden_states, forward_batch)
         return self._run_ffn_stage(hidden_states, forward_batch)

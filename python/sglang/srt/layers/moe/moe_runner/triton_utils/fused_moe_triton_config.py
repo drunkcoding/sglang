@@ -244,6 +244,13 @@ def get_default_config(
                 "num_stages": 2 if _is_hip else 3,
             }
     else:
+        sm120_pair = (
+            get_sm120_bf16_moe_config(M, E, N, K)
+            if not is_marlin and dtype is None
+            else None
+        )
+        if sm120_pair is not None:
+            return dict(sm120_pair[0])
         config = {
             "BLOCK_SIZE_M": 64,
             "BLOCK_SIZE_N": 64,
@@ -259,6 +266,129 @@ def get_default_config(
                 "GROUP_SIZE_M": 1,
             }
     return config
+
+
+SM120_BF16_MOE_TRITON_PROFILES = ("off", "wide_256t", "deep_stage4", "m128_wide")
+
+
+def get_sm120_bf16_moe_config(
+    M: int,
+    E: int,
+    N: int,
+    K: int,
+    profile: Optional[str] = None,
+    *,
+    sm120_override: Optional[bool] = None,
+) -> Optional[Tuple[Dict[str, int], Dict[str, int]]]:
+    """Return SM120-tuned ``(fc1_config, fc2_config)`` for BF16 Triton MoE.
+
+    Addresses the default BF16 fallback (64x64x32, 4 warps = 128 threads, 16 KiB
+    SMEM) observed in Nsight Systems on RTX PRO 5000 (SM120, 100 KiB SMEM/SM)
+    at B256xW4 verify shapes (M ~ 952-1024, E = 512).
+
+    Both configs always share the same ``BLOCK_SIZE_M`` so they remain
+    compatible with a single ``moe_align_block_size`` pass.
+    """
+    if sm120_override is None:
+        from sglang.srt.utils.device import is_sm120
+
+        if not is_sm120():
+            return None
+    elif not sm120_override:
+        return None
+
+    if profile is None:
+        from sglang.srt.environ import envs
+
+        profile = envs.SGLANG_SM120_BF16_MOE_TRITON_PROFILE.get().strip().lower()
+    else:
+        profile = profile.strip().lower()
+
+    if profile in ("", "off", "none", "0", "false"):
+        return None
+    if profile not in SM120_BF16_MOE_TRITON_PROFILES:
+        raise ValueError(
+            f"Unknown SGLANG_SM120_BF16_MOE_TRITON_PROFILE={profile!r}; "
+            f"expected one of {SM120_BF16_MOE_TRITON_PROFILES}"
+        )
+
+    large_m = M > E
+    if profile == "wide_256t":
+        if large_m:
+            fc1 = {
+                "BLOCK_SIZE_M": 64,
+                "BLOCK_SIZE_N": 128,
+                "BLOCK_SIZE_K": 64,
+                "GROUP_SIZE_M": 8,
+                "num_warps": 8,
+                "num_stages": 3,
+            }
+            fc2 = {
+                "BLOCK_SIZE_M": 64,
+                "BLOCK_SIZE_N": 128,
+                "BLOCK_SIZE_K": 64,
+                "GROUP_SIZE_M": 8,
+                "num_warps": 8,
+                "num_stages": 3,
+            }
+        else:
+            fc1 = {
+                "BLOCK_SIZE_M": 32,
+                "BLOCK_SIZE_N": 128,
+                "BLOCK_SIZE_K": 64,
+                "GROUP_SIZE_M": 4,
+                "num_warps": 4,
+                "num_stages": 3,
+            }
+            fc2 = {
+                "BLOCK_SIZE_M": 32,
+                "BLOCK_SIZE_N": 64,
+                "BLOCK_SIZE_K": 64,
+                "GROUP_SIZE_M": 4,
+                "num_warps": 4,
+                "num_stages": 3,
+            }
+        return fc1, fc2
+
+    if profile == "deep_stage4":
+        bm = 64 if large_m else 32
+        fc1 = {
+            "BLOCK_SIZE_M": bm,
+            "BLOCK_SIZE_N": 128,
+            "BLOCK_SIZE_K": 64,
+            "GROUP_SIZE_M": 8 if large_m else 4,
+            "num_warps": 8 if large_m else 4,
+            "num_stages": 4,
+        }
+        fc2 = {
+            "BLOCK_SIZE_M": bm,
+            "BLOCK_SIZE_N": 64,
+            "BLOCK_SIZE_K": 64,
+            "GROUP_SIZE_M": 8 if large_m else 4,
+            "num_warps": 4,
+            "num_stages": 4,
+        }
+        return fc1, fc2
+
+    # profile == "m128_wide"
+    bm = 128 if M >= max(E, 512) else 64
+    fc1 = {
+        "BLOCK_SIZE_M": bm,
+        "BLOCK_SIZE_N": 128,
+        "BLOCK_SIZE_K": 64,
+        "GROUP_SIZE_M": 8,
+        "num_warps": 8,
+        "num_stages": 3,
+    }
+    fc2 = {
+        "BLOCK_SIZE_M": bm,
+        "BLOCK_SIZE_N": 128,
+        "BLOCK_SIZE_K": 64,
+        "GROUP_SIZE_M": 8,
+        "num_warps": 8,
+        "num_stages": 3,
+    }
+    return fc1, fc2
 
 
 def try_get_optimal_moe_config(
@@ -327,6 +457,11 @@ def try_get_optimal_moe_config(
                 max_block_m = max(
                     [cfg["BLOCK_SIZE_M"] for cfg in down_configs.values()]
                 )
+            elif not is_marlin and dtype is None:
+                sm120_pair = get_sm120_bf16_moe_config(M, E, N, w1_shape[2])
+                if sm120_pair is not None:
+                    down_config = dict(sm120_pair[1])
+                    max_block_m = down_config["BLOCK_SIZE_M"]
     if return_down_config:
         if (
             down_config is not None

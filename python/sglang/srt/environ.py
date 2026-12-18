@@ -1419,6 +1419,13 @@ class Envs:
     SGLANG_FLASHINFER_MOE_FUSED_FINALIZE = EnvBool(False)
     # Experimental Nemotron small-M NVFP4 path; validated only on SM120.
     SGLANG_OPT_SM120_NVFP4_PHASE_LAYOUT = EnvBool(False)
+    # Enable coarse-grained NVTX ranges in Qwen4-Exp for Nsight Systems attribution.
+    SGLANG_QWEN4_NVTX_PROFILE = EnvBool(False)
+    # SM120 BF16 Triton MoE config profile for large-M verify (e.g. B256xW4).
+    # Values: "off" (default), "wide_256t", "deep_stage4", "m128_wide".
+    SGLANG_SM120_BF16_MOE_TRITON_PROFILE = EnvStr("off")
+    # Fuse ReplaySSM post-verify conv rollback + radix track snapshot into one launch.
+    SGLANG_GDN_REPLAYSSM_FUSED_CONV_SCATTER = EnvBool(True)
     # Master switch for the experimental TRT-LLM LoRA fast path; when OFF (default) every
     # fine-grained opt switch reads False, keeping non-experimental paths byte-identical.
     SGLANG_EXPERIMENTAL_LORA_OPTI = EnvBool(False)

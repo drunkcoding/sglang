@@ -231,6 +231,13 @@ from sglang.srt.utils.cudacore_pyspy_dump_utils import (
     trigger_cuda_user_coredump,
 )
 from sglang.srt.utils.network import get_zmq_socket
+from sglang.srt.utils.repetition_loop_fallback import (
+    RepetitionLoopConfig,
+    build_fallback_retry_input,
+    is_repetition_loop_finish,
+    merge_fallback_response,
+    trim_response_to_truncate_len,
+)
 from sglang.srt.utils.watchdog import Watchdog
 from sglang.srt.utils.weight_versions import (
     add_weight_versions_to_meta_info,
@@ -1078,9 +1085,19 @@ class TokenizerManager(TokenizerControlMixin, TokenizerManagerScoreMixin):
                     state = self.rid_to_state[obj.rid]
                     if obj.return_prompt_token_ids:
                         state.prompt_token_ids = list(tokenized_obj.input_ids)
-                    await self._send_one_request(tokenized_obj)
-                    async for response in self._wait_one_response(obj, request):
-                        yield response
+                    if (
+                        isinstance(obj, GenerateReqInput)
+                        and not obj.stream
+                        and RepetitionLoopConfig.from_envs().enabled
+                    ):
+                        async for response in self._generate_single_with_repetition_fallback(
+                            obj, tokenized_obj, state, request
+                        ):
+                            yield response
+                    else:
+                        await self._send_one_request(tokenized_obj)
+                        async for response in self._wait_one_response(obj, request):
+                            yield response
                 else:
                     async for response in self._handle_batch_request(
                         obj, request, request_states
@@ -1096,6 +1113,110 @@ class TokenizerManager(TokenizerControlMixin, TokenizerManagerScoreMixin):
             # cleanup.
             self._release_req_states_on_failure(request_states)
             raise
+
+    async def _generate_single_with_repetition_fallback(
+        self,
+        obj: GenerateReqInput,
+        tokenized_obj: TokenizedGenerateReqInput,
+        state: ReqState,
+        request: Optional[fastapi.Request] = None,
+    ):
+        """Run a non-streaming request with 1A exact truncation + 1B retry fallback."""
+        orig_prompt_ids = list(tokenized_obj.input_ids or [])
+        await self._send_one_request(tokenized_obj)
+
+        response = None
+        async for resp in self._wait_one_response(obj, request):
+            response = resp
+
+        if response is None:
+            return
+
+        finish_reason = (response.get("meta_info") or {}).get("finish_reason")
+        if not is_repetition_loop_finish(finish_reason):
+            yield response
+            return
+
+        skip_special_tokens = bool(
+            (obj.sampling_params or {}).get("skip_special_tokens", True)
+        )
+        response, prefix_output_ids = trim_response_to_truncate_len(
+            response,
+            state.output_ids,
+            tokenizer=self.tokenizer,
+            skip_special_tokens=skip_special_tokens,
+        )
+
+        config = RepetitionLoopConfig.from_envs()
+        orig_prompt_tokens = int(
+            (response.get("meta_info") or {}).get(
+                "prompt_tokens", len(orig_prompt_ids)
+            )
+        )
+        max_ctx = (
+            self.context_len - self.num_reserved_tokens
+            if self.context_len is not None
+            else None
+        )
+
+        for retry_idx in range(1, config.fallback_max_retries + 1):
+            retry_obj = build_fallback_retry_input(
+                orig_obj=obj,
+                prompt_ids=orig_prompt_ids,
+                truncated_output_ids=prefix_output_ids,
+                config=config,
+                retry_index=retry_idx,
+                max_context_len=max_ctx,
+            )
+            if retry_obj is None:
+                break
+
+            self._init_req_state(retry_obj, request)
+            retry_state = self.rid_to_state[retry_obj.rid]
+            try:
+                retry_tokenized = await self._tokenize_one_request(retry_obj)
+                await self._send_one_request(retry_tokenized)
+                retry_response = None
+                async for resp in self._wait_one_response(retry_obj, request):
+                    retry_response = resp
+            except BaseException:
+                self._release_req_states_on_failure(
+                    {retry_obj.rid: retry_state}
+                )
+                raise
+
+            if retry_response is None:
+                break
+
+            retry_finish = (retry_response.get("meta_info") or {}).get(
+                "finish_reason"
+            )
+            if is_repetition_loop_finish(retry_finish):
+                retry_response, retry_kept_ids = trim_response_to_truncate_len(
+                    retry_response,
+                    retry_state.output_ids,
+                    tokenizer=self.tokenizer,
+                    skip_special_tokens=skip_special_tokens,
+                )
+            else:
+                retry_kept_ids = list(retry_state.output_ids)
+
+            response = merge_fallback_response(
+                prefix_out=response,
+                retry_out=retry_response,
+                prefix_output_ids=prefix_output_ids,
+                retry_output_ids=retry_kept_ids,
+                orig_rid=obj.rid,
+                orig_prompt_tokens=orig_prompt_tokens,
+                retry_count=retry_idx,
+                tokenizer=self.tokenizer,
+                skip_special_tokens=skip_special_tokens,
+            )
+            prefix_output_ids = prefix_output_ids + retry_kept_ids
+            if not is_repetition_loop_finish(retry_finish):
+                break
+
+        yield response
 
     def _detect_input_format(
         self, texts: Union[str, List[str]], is_cross_encoder: bool

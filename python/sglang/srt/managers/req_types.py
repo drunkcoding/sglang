@@ -566,6 +566,31 @@ class FINISH_LENGTH(BaseFinishReason):
         }
 
 
+class FINISH_REPETITION_LOOP(BaseFinishReason):
+    def __init__(
+        self,
+        period: int,
+        repeats: int,
+        truncate_len: int,
+        original_len: int,
+    ):
+        super().__init__()
+        self.period = period
+        self.repeats = repeats
+        self.truncate_len = truncate_len
+        self.original_len = original_len
+
+    def to_json(self):
+        return {
+            "type": "stop",  # to match OpenAI API's return value
+            "matched": "repetition_loop",
+            "period": self.period,
+            "repeats": self.repeats,
+            "truncate_len": self.truncate_len,
+            "original_len": self.original_len,
+        }
+
+
 class FINISH_ABORT(BaseFinishReason):
     def __init__(self, message=None, status_code=None, err_type=None):
         super().__init__()

@@ -2662,6 +2662,13 @@ class Envs:
         "/tmp/sglang_weight_cache_{device_uuid}.ready"
     )
 
+    # ===================================================================
+    # Repetition loop early truncation (1A) and non-streaming fallback (1B)
+    # ===================================================================
+    # Mode: "off" (default), "truncate" (1A early stop & trim only), or
+    # "retry" / "1" (1A + 1B single non-streaming continuation retry).
+    SGLANG_REPETITION_LOOP_FALLBACK = EnvStr("off")
+
 
 envs = Envs()
 EnvField._allow_set_name = False

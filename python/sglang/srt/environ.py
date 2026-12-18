@@ -2662,6 +2662,24 @@ class Envs:
         "/tmp/sglang_weight_cache_{device_uuid}.ready"
     )
 
+    # ===================================================================
+    # Repetition loop early truncation (1A) and non-streaming fallback (1B)
+    # ===================================================================
+    # Opt-in guardrail: detect exact trailing token-ID repetition loops,
+    # stop generation early, and trim repeated copies (default OFF to keep
+    # benchmark runs strictly comparable).
+    SGLANG_REPETITION_LOOP_TRUNCATE = EnvBool(False)
+    SGLANG_REPETITION_LOOP_WINDOW = EnvInt(512)
+    SGLANG_REPETITION_LOOP_CHECK_INTERVAL = EnvInt(32)
+    SGLANG_REPETITION_LOOP_MAX_PERIOD = EnvInt(128)
+    SGLANG_REPETITION_LOOP_MIN_REPEATS = EnvInt(4)
+    SGLANG_REPETITION_LOOP_MIN_TOTAL_TOKENS = EnvInt(128)
+    # Non-streaming (stream=False) 1B continuation retries after 1A stop.
+    # 0 = 1A truncate-only; 1 = single continuation retry with raised penalties.
+    SGLANG_REPETITION_LOOP_FALLBACK_MAX_RETRIES = EnvInt(1)
+    SGLANG_REPETITION_LOOP_FALLBACK_REP_PENALTY = EnvFloat(1.08)
+    SGLANG_REPETITION_LOOP_FALLBACK_PRESENCE_PENALTY = EnvFloat(0.2)
+
 
 envs = Envs()
 EnvField._allow_set_name = False

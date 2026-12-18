@@ -98,6 +98,7 @@ from sglang.srt.managers.req_types import (
     FINISH_LENGTH,
     FINISH_MATCHED_STR,
     FINISH_MATCHED_TOKEN,
+    FINISH_REPETITION_LOOP,
     FINISHED_MATCHED_REGEX,
     MM_PAD_SHIFT_VALUE,
     BaseFinishReason,
@@ -150,6 +151,10 @@ from sglang.srt.observability.req_time_stats import (
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.sampling.sampling_mask import SamplingMaskRows
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.utils.repetition_loop_fallback import (
+    RepetitionLoopConfig,
+    detect_repetition_loop,
+)
 from sglang.srt.utils.token_sequence_matcher import TokenSequenceMatcher
 
 if TYPE_CHECKING:
@@ -584,6 +589,7 @@ class Req(ReqDllmMixin):
         self.finished_reason: Optional[BaseFinishReason] = None
         # finished position (in output_ids), used when checking stop conditions with speculative decoding
         self.finished_len = None
+        self._last_repetition_check_len: int = 0
         # Whether this request has finished output
         self.finished_output = None
         # Set by exit_ledger (CI only).
@@ -1424,6 +1430,40 @@ class Req(ReqDllmMixin):
 
         return False
 
+    def _check_repetition_loop_finish(self) -> bool:
+        if not envs.SGLANG_REPETITION_LOOP_TRUNCATE.get():
+            return False
+
+        config = RepetitionLoopConfig.from_envs()
+        cur_len = len(self.output_ids)
+        if cur_len < config.min_total_tokens:
+            return False
+        if (cur_len - self._last_repetition_check_len) < config.check_interval:
+            return False
+        self._last_repetition_check_len = cur_len
+
+        match = detect_repetition_loop(self.output_ids, config)
+        if match is None:
+            return False
+
+        self.finished_reason = FINISH_REPETITION_LOOP(
+            period=match.period,
+            repeats=match.repeats,
+            truncate_len=match.truncate_len,
+            original_len=match.original_len,
+        )
+        self.finished_len = match.truncate_len
+        logger.info(
+            "req %s: repetition loop detected (period=%d, repeats=%d, "
+            "truncate_len=%d/%d); stopping early",
+            self.rid,
+            match.period,
+            match.repeats,
+            match.truncate_len,
+            match.original_len,
+        )
+        return True
+
     def _cap_finished_len_at_max_new_tokens(self) -> None:
         """Demote a stop matched beyond the length budget to a length finish.
 
@@ -1485,6 +1525,10 @@ class Req(ReqDllmMixin):
             self._cap_finished_len_at_max_new_tokens()
             return
 
+        if self._check_repetition_loop_finish():
+            self._cap_finished_len_at_max_new_tokens()
+            return
+
         if len(self.output_ids) >= self.sampling_params.max_new_tokens:
             self.finished_reason = FINISH_LENGTH(
                 length=self.sampling_params.max_new_tokens
@@ -1512,6 +1556,7 @@ class Req(ReqDllmMixin):
         self.extend_end = None
         self.is_retracted = True
         self.retracted_stain = True
+        self._last_repetition_check_len = 0
         self.input_token_logprobs = None
         self.temp_input_top_logprobs_val = None
         self.temp_input_top_logprobs_idx = None

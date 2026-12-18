@@ -1492,8 +1492,10 @@ def commit_gdn_replayssm_after_verify(
     read: the next verify overwrites them.
     """
     from sglang.kernels.ops.mamba.mamba_state_scatter_triton import (
+        fused_conv_window_scatter_dual_with_mask,
         fused_conv_window_scatter_with_mask,
     )
+    from sglang.srt.environ import envs
 
     commit_gdn_replayssm_spec(
         write_pos=write_pos,
@@ -1527,21 +1529,37 @@ def commit_gdn_replayssm_after_verify(
         null_block_id=null_block_id,
     )
     # Roll back the active conv state and snapshot its interval-crossing window.
+    use_fused_dual = (
+        mamba_track_indices is not None
+        and mamba_steps_to_track is not None
+        and envs.SGLANG_GDN_REPLAYSSM_FUSED_CONV_SCATTER.get()
+    )
     for conv_states, intermediate_conv_window in zip(
         spec_state.conv, spec_state.intermediate_conv_window
     ):
-        fused_conv_window_scatter_with_mask(
-            conv_states,
-            intermediate_conv_window,
-            state_batch_indices,
-            last_correct_step_indices,
-            src_indices_raw,
-        )
-        if mamba_track_indices is not None:
-            fused_conv_window_scatter_with_mask(
+        if use_fused_dual:
+            fused_conv_window_scatter_dual_with_mask(
                 conv_states,
                 intermediate_conv_window,
+                state_batch_indices,
+                last_correct_step_indices,
                 mamba_track_indices,
                 mamba_steps_to_track,
                 src_indices_raw,
             )
+        else:
+            fused_conv_window_scatter_with_mask(
+                conv_states,
+                intermediate_conv_window,
+                state_batch_indices,
+                last_correct_step_indices,
+                src_indices_raw,
+            )
+            if mamba_track_indices is not None:
+                fused_conv_window_scatter_with_mask(
+                    conv_states,
+                    intermediate_conv_window,
+                    mamba_track_indices,
+                    mamba_steps_to_track,
+                    src_indices_raw,
+                )

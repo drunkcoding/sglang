@@ -1419,6 +1419,21 @@ class Envs:
     SGLANG_FLASHINFER_MOE_FUSED_FINALIZE = EnvBool(False)
     # Experimental Nemotron small-M NVFP4 path; validated only on SM120.
     SGLANG_OPT_SM120_NVFP4_PHASE_LAYOUT = EnvBool(False)
+    # Enable Programmatic Dependent Launch (PDL) for SM120 MoE kernels at or
+    # below SGLANG_SM120_MOE_PDL_MAX_TOKENS to eliminate inter-kernel bubbles.
+    # Default (unset) auto-enables only the native nonpaired NVFP4 kernel at
+    # M=2,3 and never opts FlashInfer into PDL. Explicit 1 enables all
+    # supported SM120 paths within the cap; explicit 0 disables PDL.
+    SGLANG_SM120_MOE_ENABLE_PDL = EnvBool(True)
+    SGLANG_SM120_MOE_PDL_MAX_TOKENS = EnvInt(256)
+    # Enable Cluster Launch Control (CLC) dynamic persistent tile scheduling
+    # for SM120 MoE kernels to flatten tail waves across skewed experts.
+    SGLANG_SM120_MOE_ENABLE_CLC = EnvBool(False)
+    # Enable disjoint dual CUDA Green Contexts (Main + Side SM partitions) to
+    # prevent SM contention between MoE main-stream and Qwen4 side-stream ops.
+    SGLANG_ENABLE_GREEN_CTX = EnvBool(False)
+    SGLANG_GREEN_CTX_SIDE_SM_RATIO = EnvFloat(0.15)
+    SGLANG_GREEN_CTX_SIDE_SM_COUNT = EnvInt(0)
     # Master switch for the experimental TRT-LLM LoRA fast path; when OFF (default) every
     # fine-grained opt switch reads False, keeping non-experimental paths byte-identical.
     SGLANG_EXPERIMENTAL_LORA_OPTI = EnvBool(False)

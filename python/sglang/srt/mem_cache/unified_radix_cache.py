@@ -136,6 +136,7 @@ from sglang.srt.runtime_context import (
 from sglang.srt.session.streaming_session import StreamingSession, is_virtual_node
 from sglang.srt.utils.common import ceil_align
 from sglang.srt.utils.device import get_device_module
+from sglang.srt.mem_cache.contextpilot_sync import ContextPilotEvictionSync
 from sglang.srt.utils.poll_timer import PollTimer
 
 if TYPE_CHECKING:
@@ -415,6 +416,11 @@ class UnifiedRadixCache(BasePrefixCache):
             "l1l2_miss_tokens": 0,
         }
 
+        self.contextpilot_sync = ContextPilotEvictionSync(
+            index_url=params.contextpilot_index_url,
+            is_primary_rank=(params.tp_rank == 0 and params.pp_rank == 0),
+        )
+
         self.reset()
         logger.info(
             f"Init Unified Radix Cache. Components: {self.tree_components}. "
@@ -541,6 +547,8 @@ class UnifiedRadixCache(BasePrefixCache):
             self.cache_controller.mem_pool_host.clear()
             self.enable_storage = self.cache_controller.enable_storage
 
+        if getattr(self, "contextpilot_sync", None) is not None:
+            self.contextpilot_sync.reset()
         self.tree_core.kv_events.record_all_cleared()
 
     def init_hicache(self, server_args: ServerArgs, params: CacheInitParams) -> None:
@@ -682,6 +690,9 @@ class UnifiedRadixCache(BasePrefixCache):
         self.sidecar_pool_specs.append(spec)
 
     def release_host_resources(self) -> None:
+        cp_sync = getattr(self, "contextpilot_sync", None)
+        if cp_sync is not None:
+            cp_sync.close()
         if self.linker is not None:
             self.linker.close()
         if self.host_pool_group is not None:
@@ -1040,19 +1051,26 @@ class UnifiedRadixCache(BasePrefixCache):
         start_time = time.perf_counter()
         tracker = {ct: 0 for ct in self.tree_components}
 
-        if (
-            demand is None
-            and self.evicts_by_joint_lru
-            and self.token_to_kv_pool_allocator.compaction_can_run()
-        ):
-            self._evict_by_joint_lru(
-                params, tracker, allocation_reclaim_satisfied=satisfied
-            )
-        else:
-            request_by_type = self._evict_request_by_type(params)
-            self._evict_components(
-                request_by_type, tracker, demand=demand, satisfied=satisfied
-            )
+        cp_sync = getattr(self, "contextpilot_sync", None)
+        if cp_sync is not None and cp_sync.enabled:
+            cp_sync.begin_evict()
+        try:
+            if (
+                demand is None
+                and self.evicts_by_joint_lru
+                and self.token_to_kv_pool_allocator.compaction_can_run()
+            ):
+                self._evict_by_joint_lru(
+                    params, tracker, allocation_reclaim_satisfied=satisfied
+                )
+            else:
+                request_by_type = self._evict_request_by_type(params)
+                self._evict_components(
+                    request_by_type, tracker, demand=demand, satisfied=satisfied
+                )
+        finally:
+            if cp_sync is not None and cp_sync.enabled:
+                cp_sync.end_evict()
 
         if (
             self.cache_controller is not None
@@ -1164,6 +1182,10 @@ class UnifiedRadixCache(BasePrefixCache):
                 reason="write_through_unbacked_eviction",
             )
         self._accumulate_tracker(tracker, result.tracker)
+        if result.backup_kv is None:
+            cp_sync = getattr(self, "contextpilot_sync", None)
+            if cp_sync is not None and cp_sync.enabled:
+                cp_sync.on_node_evicted(node_id)
         return result.backup_kv
 
     def _demote(self, node_id: NodeId, tracker: dict[ComponentType, int]) -> None:
@@ -1171,6 +1193,9 @@ class UnifiedRadixCache(BasePrefixCache):
         result = self.tree_core.demote(node_id)
         self._apply_eviction_result(result)
         self._accumulate_tracker(tracker, result.tracker)
+        cp_sync = getattr(self, "contextpilot_sync", None)
+        if cp_sync is not None and cp_sync.enabled:
+            cp_sync.on_node_evicted(node_id)
 
     def _drop_subtree_no_host(
         self, node_id: NodeId, tracker: dict[ComponentType, int]
@@ -1182,6 +1207,9 @@ class UnifiedRadixCache(BasePrefixCache):
             self._record_dropped_tokens(
                 result.tracker.get(BASE_COMPONENT_TYPE, 0), reason="host_pressure"
             )
+            cp_sync = getattr(self, "contextpilot_sync", None)
+            if cp_sync is not None and cp_sync.enabled:
+                cp_sync.on_node_evicted(node_id)
         self._accumulate_tracker(tracker, result.tracker)
         return result.is_dropped
 
@@ -1723,12 +1751,13 @@ class UnifiedRadixCache(BasePrefixCache):
             is_bigram=self.tree_core.is_eagle,
             cache_salt=req.cache_salt,
         ).page_aligned(self.page_size)
+        prompt_node_id: Optional[NodeId] = None
         if (
             len(self._components_tuple) == 1
             and self._components_tuple[0].component_type == BASE_COMPONENT_TYPE
             and 0 < len(prompt_key) < len(radix_key)
         ):
-            self.insert(
+            prompt_result = self.insert(
                 replace(
                     insert_params,
                     key=prompt_key,
@@ -1740,6 +1769,7 @@ class UnifiedRadixCache(BasePrefixCache):
                     ),
                 )
             )
+            prompt_node_id = prompt_result.last_device_node
 
         # With PD decode radix caching, SWA matching can stop short of the inserted path.
         # Repoint from that path to protect all tree-owned KV.
@@ -1777,6 +1807,12 @@ class UnifiedRadixCache(BasePrefixCache):
         # Update req fields
         req.kv.protect_prefix(len(new_indices))
         req.last_node = new_last_node
+        cp_sync = getattr(self, "contextpilot_sync", None)
+        if cp_sync is not None and cp_sync.enabled:
+            tracked_node = (
+                prompt_node_id if prompt_node_id is not None else new_last_node
+            )
+            cp_sync.record_request(getattr(req, "rid", None), tracked_node)
 
         # cleanup
         for comp in self._components_tuple:

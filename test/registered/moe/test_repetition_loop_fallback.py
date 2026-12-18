@@ -85,25 +85,28 @@ class _FakeReqInput:
 class TestRepetitionLoopEnvDefaults(unittest.TestCase):
     def test_env_defaults_and_from_envs(self):
         envs = env_mod.envs
-        self.assertFalse(envs.SGLANG_REPETITION_LOOP_TRUNCATE.get())
-        self.assertEqual(envs.SGLANG_REPETITION_LOOP_WINDOW.get(), 512)
-        self.assertEqual(envs.SGLANG_REPETITION_LOOP_CHECK_INTERVAL.get(), 32)
-        self.assertEqual(envs.SGLANG_REPETITION_LOOP_MAX_PERIOD.get(), 128)
-        self.assertEqual(envs.SGLANG_REPETITION_LOOP_MIN_REPEATS.get(), 4)
-        self.assertEqual(envs.SGLANG_REPETITION_LOOP_MIN_TOTAL_TOKENS.get(), 128)
-        self.assertEqual(envs.SGLANG_REPETITION_LOOP_FALLBACK_MAX_RETRIES.get(), 1)
-        self.assertAlmostEqual(
-            envs.SGLANG_REPETITION_LOOP_FALLBACK_REP_PENALTY.get(), 1.08
-        )
-        self.assertAlmostEqual(
-            envs.SGLANG_REPETITION_LOOP_FALLBACK_PRESENCE_PENALTY.get(), 0.2
-        )
+        self.assertEqual(envs.SGLANG_REPETITION_LOOP_FALLBACK.get(), "off")
+        cfg_off = rlf.RepetitionLoopConfig.from_envs(envs)
+        self.assertFalse(cfg_off.enabled)
+        self.assertEqual(cfg_off.fallback_max_retries, 0)
 
-        with envs.SGLANG_REPETITION_LOOP_TRUNCATE.override(True):
-            cfg = rlf.RepetitionLoopConfig.from_envs(envs)
-            self.assertTrue(cfg.enabled)
-            self.assertEqual(cfg.window, 512)
-            self.assertEqual(cfg.fallback_max_retries, 1)
+        with envs.SGLANG_REPETITION_LOOP_FALLBACK.override("truncate"):
+            cfg_1a = rlf.RepetitionLoopConfig.from_envs(envs)
+            self.assertTrue(cfg_1a.enabled)
+            self.assertEqual(cfg_1a.fallback_max_retries, 0)
+
+        for val in ("1", "retry", "on"):
+            with envs.SGLANG_REPETITION_LOOP_FALLBACK.override(val):
+                cfg_1b = rlf.RepetitionLoopConfig.from_envs(envs)
+                self.assertTrue(cfg_1b.enabled)
+                self.assertEqual(cfg_1b.fallback_max_retries, 1)
+                self.assertEqual(cfg_1b.window, 512)
+                self.assertAlmostEqual(cfg_1b.fallback_repetition_penalty, 1.08)
+                self.assertAlmostEqual(cfg_1b.fallback_presence_penalty, 0.2)
+
+        with envs.SGLANG_REPETITION_LOOP_FALLBACK.override("bogus"):
+            with self.assertRaises(ValueError):
+                rlf.RepetitionLoopConfig.from_envs(envs)
 
 
 class TestRepetitionLoopDetector(unittest.TestCase):

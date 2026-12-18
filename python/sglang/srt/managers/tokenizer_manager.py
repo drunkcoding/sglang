@@ -1088,7 +1088,7 @@ class TokenizerManager(TokenizerControlMixin, TokenizerManagerScoreMixin):
                     if (
                         isinstance(obj, GenerateReqInput)
                         and not obj.stream
-                        and envs.SGLANG_REPETITION_LOOP_TRUNCATE.get()
+                        and RepetitionLoopConfig.from_envs().enabled
                     ):
                         async for response in self._generate_single_with_repetition_fallback(
                             obj, tokenized_obj, state, request

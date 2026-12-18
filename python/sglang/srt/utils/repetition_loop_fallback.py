@@ -39,26 +39,16 @@ class RepetitionLoopConfig:
         if envs_obj is None:
             from sglang.srt.environ import envs as envs_obj
 
-        return cls(
-            enabled=bool(envs_obj.SGLANG_REPETITION_LOOP_TRUNCATE.get()),
-            window=max(16, int(envs_obj.SGLANG_REPETITION_LOOP_WINDOW.get())),
-            check_interval=max(
-                1, int(envs_obj.SGLANG_REPETITION_LOOP_CHECK_INTERVAL.get())
-            ),
-            max_period=max(1, int(envs_obj.SGLANG_REPETITION_LOOP_MAX_PERIOD.get())),
-            min_repeats=max(2, int(envs_obj.SGLANG_REPETITION_LOOP_MIN_REPEATS.get())),
-            min_total_tokens=max(
-                8, int(envs_obj.SGLANG_REPETITION_LOOP_MIN_TOTAL_TOKENS.get())
-            ),
-            fallback_max_retries=max(
-                0, int(envs_obj.SGLANG_REPETITION_LOOP_FALLBACK_MAX_RETRIES.get())
-            ),
-            fallback_repetition_penalty=float(
-                envs_obj.SGLANG_REPETITION_LOOP_FALLBACK_REP_PENALTY.get()
-            ),
-            fallback_presence_penalty=float(
-                envs_obj.SGLANG_REPETITION_LOOP_FALLBACK_PRESENCE_PENALTY.get()
-            ),
+        raw = str(envs_obj.SGLANG_REPETITION_LOOP_FALLBACK.get() or "off").strip().lower()
+        if raw in ("", "off", "0", "false", "no", "none"):
+            return cls(enabled=False, fallback_max_retries=0)
+        if raw in ("truncate", "1a"):
+            return cls(enabled=True, fallback_max_retries=0)
+        if raw in ("retry", "1b", "1", "true", "yes", "on"):
+            return cls(enabled=True, fallback_max_retries=1)
+        raise ValueError(
+            f"Invalid SGLANG_REPETITION_LOOP_FALLBACK={raw!r}; "
+            "expected one of: off, truncate, retry (or 0/1)"
         )
 
 

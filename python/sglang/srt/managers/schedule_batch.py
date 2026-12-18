@@ -1431,10 +1431,9 @@ class Req(ReqDllmMixin):
         return False
 
     def _check_repetition_loop_finish(self) -> bool:
-        if not envs.SGLANG_REPETITION_LOOP_TRUNCATE.get():
-            return False
-
         config = RepetitionLoopConfig.from_envs()
+        if not config.enabled:
+            return False
         cur_len = len(self.output_ids)
         if cur_len < config.min_total_tokens:
             return False

@@ -259,6 +259,7 @@ def create_unified_radix_cache(
 
 def create_tree_cache(ctx: TreeCacheBuildContext) -> BasePrefixCache:
     """Route to the matching factory to construct Radix Cache."""
+    ctx.params.tp_rank = ctx.tp_rank
     name = get_memory().radix_cache_backend
     if name:
         factory = get_radix_cache_factory(name)

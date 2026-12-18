@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
+from sglang.srt.mem_cache.contextpilot_sync import ContextPilotEvictionSync
 
 """
 Copyright 2023-2024 SGLang Team
@@ -280,6 +281,9 @@ class TreeNode:
 
 
 class RadixCache(BasePrefixCache):
+    # Signal to external ContextPilot runtime hooks that native sync is present.
+    _contextpilot_patched = True
+
     def __init__(self, params: CacheInitParams):
         self.disable = params.disable
         self.req_to_token_pool = params.req_to_token_pool
@@ -318,6 +322,10 @@ class RadixCache(BasePrefixCache):
             None if self.disable else params.eviction_policy_config,
         )
 
+        self.contextpilot_sync = ContextPilotEvictionSync(
+            index_url=params.contextpilot_index_url,
+            is_primary_rank=(params.tp_rank == 0 and params.pp_rank == 0),
+        )
         self.evictable_leaves = set()
         self.reset()
 
@@ -364,6 +372,8 @@ class RadixCache(BasePrefixCache):
             last_host_node=self.root_node,
             best_match_node=self.root_node,
         )
+        if getattr(self, "contextpilot_sync", None) is not None:
+            self.contextpilot_sync.reset()
         self.kv_events.record_all_cleared()
 
     def match_prefix(self, params: MatchPrefixParams) -> MatchResult:
@@ -487,6 +497,7 @@ class RadixCache(BasePrefixCache):
             )
         )
         req.kv.record_insert(key_len)
+        prompt_node = None
         if split_prompt:
             # Split the leaf at the prompt boundary so eviction can drop the
             # output KV without the prompt; a prefix re-insert only changes topology.
@@ -497,7 +508,7 @@ class RadixCache(BasePrefixCache):
                 cache_salt=req.cache_salt,
             ).page_aligned(self.page_size)
             if 0 < len(prompt_key) < key_len:
-                self.insert(
+                prompt_res = self.insert(
                     InsertParams(
                         key=prompt_key,
                         value=values[: len(prompt_key)],
@@ -505,6 +516,14 @@ class RadixCache(BasePrefixCache):
                         priority=min(priority + 1, torch.iinfo(torch.int64).max),
                     )
                 )
+                prompt_node = prompt_res.last_device_node
+        cp_sync = getattr(self, "contextpilot_sync", None)
+        if cp_sync is not None and cp_sync.enabled:
+            tracked_node = (
+                prompt_node if prompt_node is not None else result.last_device_node
+            )
+            if tracked_node is not None and tracked_node is not self.root_node:
+                cp_sync.record_request(getattr(req, "rid", None), tracked_node.id)
 
         self.token_to_kv_pool_allocator.free_segment(
             kv_indices[req.kv.cache_protected_len : result.prefix_len],
@@ -568,20 +587,27 @@ class RadixCache(BasePrefixCache):
         ]
         heapq.heapify(eviction_heap)
 
+        cp_sync = getattr(self, "contextpilot_sync", None)
+        if cp_sync is not None and cp_sync.enabled:
+            cp_sync.begin_evict()
         num_evicted = 0
-        while num_evicted < num_tokens and len(eviction_heap):
-            _priority, x = heapq.heappop(eviction_heap)
+        try:
+            while num_evicted < num_tokens and len(eviction_heap):
+                _priority, x = heapq.heappop(eviction_heap)
 
-            # Tree values are page-aligned copies of a kv row: page-exact segment.
-            self.token_to_kv_pool_allocator.free_segment(x.value, start_pos=0)
-            num_evicted += len(x.value)
-            self._delete_leaf(x)
+                # Tree values are page-aligned copies of a kv row: page-exact segment.
+                self.token_to_kv_pool_allocator.free_segment(x.value, start_pos=0)
+                num_evicted += len(x.value)
+                self._delete_leaf(x)
 
-            if len(x.parent.children) == 0 and x.parent.lock_ref == 0:
-                new_priority = self.eviction_strategy.get_priority(x.parent)
-                heapq.heappush(eviction_heap, (new_priority, x.parent))
+                if len(x.parent.children) == 0 and x.parent.lock_ref == 0:
+                    new_priority = self.eviction_strategy.get_priority(x.parent)
+                    heapq.heappush(eviction_heap, (new_priority, x.parent))
 
-            self.kv_events.record_remove(x)
+                self.kv_events.record_remove(x)
+        finally:
+            if cp_sync is not None and cp_sync.enabled:
+                cp_sync.end_evict()
 
         self.update_eviction_metrics(num_evicted, start_time)
         return EvictResult(num_tokens_evicted=num_evicted)
@@ -785,6 +811,9 @@ class RadixCache(BasePrefixCache):
                 )
 
     def _delete_leaf(self, node):
+        cp_sync = getattr(self, "contextpilot_sync", None)
+        if cp_sync is not None and cp_sync.enabled:
+            cp_sync.on_node_evicted(node.id)
         key = node.key.child_key(self.page_size)
         v = node.parent.children.pop(key, None)
         assert v == node, f"parent does not have child key, {key}"
